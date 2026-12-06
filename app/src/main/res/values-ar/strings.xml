@@ -1,0 +1,44 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">موسيقتي</string>
+    <string name="nav_home">الرئيسية</string>
+    <string name="nav_search">بحث</string>
+    <string name="nav_library">المكتبة</string>
+    <string name="nav_downloads">التنزيلات</string>
+    <string name="nav_settings">الإعدادات</string>
+    <string name="import_music">استيراد</string>
+    <string name="import_url_title">استيراد موسيقى من رابط</string>
+    <string name="paste">لصق</string>
+    <string name="analyze">تحليل</string>
+    <string name="download">تنزيل</string>
+    <string name="downloading">جارٍ التنزيل…</string>
+    <string name="download_success">تم تنزيل الأغنية بنجاح!</string>
+    <string name="now_playing">قيد التشغيل الآن</string>
+    <string name="playlists">قوائم التشغيل</string>
+    <string name="favorites">المفضلة</string>
+    <string name="recently_played">تم تشغيلها مؤخراً</string>
+    <string name="recently_added">أضيفت مؤخراً</string>
+    <string name="all_songs">جميع الأغاني</string>
+    <string name="offline_music">موسيقى بلا إنترنت</string>
+    <string name="storage">التخزين</string>
+    <string name="appearance">المظهر</string>
+    <string name="dark_mode">الوضع الداكن</string>
+    <string name="language">اللغة</string>
+    <string name="playback">التشغيل</string>
+    <string name="about">حول التطبيق</string>
+    <string name="app_version">الإصدار 1.0.0</string>
+    <string name="error_file_missing">الملف الصوتي المحدد غير موجود أو غير قابل للقراءة</string>
+    <string name="retry">إعادة المحاولة</string>
+    <string name="delete">حذف</string>
+    <string name="create_playlist">إنشاء قائمة تشغيل</string>
+    <string name="playlist_name">اسم قائمة التشغيل</string>
+    <string name="save">حفظ</string>
+    <string name="cancel">إلغاء</string>
+    <string name="shuffle">خلط</string>
+    <string name="play">تشغيل</string>
+    <string name="pause">إيقاف مؤقت</string>
+    <string name="next">التالي</string>
+    <string name="previous">السابق</string>
+    <string name="queue">قائمة الانتظار</string>
+    <string name="widget_description">ودجت مشغل الموسيقى Tunify للشاشة الرئيسية</string>
+</resources>

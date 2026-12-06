@@ -1,0 +1,6 @@
+{
+  "name": "Tunify",
+  "description": "A modern music streaming and offline playback app with YouTube search, synchronized lyrics, audio routing, and offline caching",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

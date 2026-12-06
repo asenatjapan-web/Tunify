@@ -1,0 +1,214 @@
+{
+  "entities": {
+    "UserProfile": {
+      "title": "UserProfile",
+      "description": "Private user account document (owner-only)",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "displayName": { "type": "string" },
+        "email": { "type": "string" },
+        "avatarUri": { "type": "string" },
+        "isSignedIn": { "type": "boolean" },
+        "isGoogleUser": { "type": "boolean" },
+        "hasCompletedOnboarding": { "type": "boolean" },
+        "lastUpdated": { "type": "number" }
+      },
+      "required": ["id", "displayName"]
+    },
+    "Song": {
+      "title": "Song",
+      "description": "Saved song metadata in user library or favorites",
+      "type": "object",
+      "properties": {
+        "songId": { "type": "number" },
+        "title": { "type": "string" },
+        "artist": { "type": "string" },
+        "album": { "type": "string" },
+        "durationMs": { "type": "number" },
+        "coverUri": { "type": "string" },
+        "sourceUrl": { "type": "string" },
+        "isFavorite": { "type": "boolean" },
+        "timestamp": { "type": "number" }
+      },
+      "required": ["songId", "title", "artist"]
+    },
+    "Playlist": {
+      "title": "Playlist",
+      "description": "User created custom playlist metadata",
+      "type": "object",
+      "properties": {
+        "id": { "type": "number" },
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "createdAt": { "type": "number" },
+        "songCount": { "type": "number" },
+        "coverUri": { "type": "string" },
+        "lastUpdated": { "type": "number" }
+      },
+      "required": ["id", "name"]
+    },
+    "FollowedArtist": {
+      "title": "FollowedArtist",
+      "description": "Artist followed by user",
+      "type": "object",
+      "properties": {
+        "artistName": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "followedAt": { "type": "number" }
+      },
+      "required": ["artistName"]
+    },
+    "PlaybackStats": {
+      "title": "PlaybackStats",
+      "description": "User listening telemetry and history",
+      "type": "object",
+      "properties": {
+        "totalPlays": { "type": "number" },
+        "lastPlayedTimestamp": { "type": "number" },
+        "recentPlays": { "type": "array" }
+      }
+    },
+    "PublicUserDirectory": {
+      "title": "PublicUserDirectory",
+      "description": "Public searchable user profile and live listening status (no PII)",
+      "type": "object",
+      "properties": {
+        "uid": { "type": "string" },
+        "displayName": { "type": "string" },
+        "handle": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "avatarUrl": { "type": "string" },
+        "shareListeningStatus": { "type": "boolean" },
+        "nowPlayingTitle": { "type": "string" },
+        "nowPlayingArtist": { "type": "string" },
+        "playingNow": { "type": "boolean" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["uid", "displayName", "handle", "inviteCode", "shareListeningStatus", "playingNow", "updatedAt"]
+    },
+    "FriendRequest": {
+      "title": "FriendRequest",
+      "description": "Directed friend request between two Tunify users",
+      "type": "object",
+      "properties": {
+        "fromUid": { "type": "string" },
+        "toUid": { "type": "string" },
+        "fromName": { "type": "string" },
+        "fromHandle": { "type": "string" },
+        "fromAvatar": { "type": "string" },
+        "toName": { "type": "string" },
+        "toHandle": { "type": "string" },
+        "toAvatar": { "type": "string" },
+        "status": { "type": "string", "enum": ["pending", "accepted", "declined"] },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["fromUid", "toUid", "fromName", "toName", "status", "createdAt", "updatedAt"]
+    },
+    "Friendship": {
+      "title": "Friendship",
+      "description": "Mutual friendship edge keyed by sorted member UID pair",
+      "type": "object",
+      "properties": {
+        "memberUids": { "type": "array" },
+        "createdByUid": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["memberUids", "createdByUid", "createdAt", "updatedAt"]
+    },
+    "AppReleaseConfig": {
+      "title": "AppReleaseConfig",
+      "description": "Latest app version manifest managed by authorized admin",
+      "type": "object",
+      "properties": {
+        "latestVersion": { "type": "string" },
+        "latestVersionCode": { "type": "number" },
+        "changelogAr": { "type": "string" },
+        "changelogEn": { "type": "string" },
+        "apkDownloadUrl": { "type": "string" },
+        "storeUrl": { "type": "string" },
+        "githubRepo": { "type": "string" },
+        "forceUpdate": { "type": "boolean" },
+        "updatedByUid": { "type": "string" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["latestVersion", "latestVersionCode", "forceUpdate", "updatedByUid", "updatedAt"]
+    },
+    "BroadcastMessage": {
+      "title": "BroadcastMessage",
+      "description": "Admin-published global announcement or update alert",
+      "type": "object",
+      "properties": {
+        "title": { "type": "string" },
+        "body": { "type": "string" },
+        "priority": { "type": "string", "enum": ["normal", "important", "update"] },
+        "actionUrl": { "type": "string" },
+        "versionTag": { "type": "string" },
+        "authorUid": { "type": "string" },
+        "authorName": { "type": "string" },
+        "createdAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["title", "body", "priority", "authorUid", "authorName", "createdAt"]
+    },
+    "AdminMarker": {
+      "title": "AdminMarker",
+      "description": "Server-provisioned admin role marker document",
+      "type": "object",
+      "properties": {
+        "enabled": { "type": "boolean" }
+      }
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "UserProfile" },
+      "description": "User account document (owner-only)"
+    },
+    "/users/{userId}/favorites/{songId}": {
+      "schema": { "$ref": "Song" },
+      "description": "User liked songs list"
+    },
+    "/users/{userId}/library/{songId}": {
+      "schema": { "$ref": "Song" },
+      "description": "User cloud library tracks"
+    },
+    "/users/{userId}/playlists/{playlistId}": {
+      "schema": { "$ref": "Playlist" },
+      "description": "User playlists"
+    },
+    "/users/{userId}/artists/{artistId}": {
+      "schema": { "$ref": "FollowedArtist" },
+      "description": "Followed artists list"
+    },
+    "/users/{userId}/stats/{statId}": {
+      "schema": { "$ref": "PlaybackStats" },
+      "description": "Playback statistics"
+    },
+    "/user_directory/{userId}": {
+      "schema": { "$ref": "PublicUserDirectory" },
+      "description": "Searchable public profile & live listening status for friends"
+    },
+    "/friend_requests/{requestId}": {
+      "schema": { "$ref": "FriendRequest" },
+      "description": "Friend requests keyed by fromUid_toUid"
+    },
+    "/friendships/{friendshipId}": {
+      "schema": { "$ref": "Friendship" },
+      "description": "Mutual friendships keyed by sorted uidA_uidB"
+    },
+    "/app_config/{docId}": {
+      "schema": { "$ref": "AppReleaseConfig" },
+      "description": "Global app release manifest (docId = release)"
+    },
+    "/broadcasts/{broadcastId}": {
+      "schema": { "$ref": "BroadcastMessage" },
+      "description": "Admin broadcast notifications feed"
+    },
+    "/admins/{adminId}": {
+      "schema": { "$ref": "AdminMarker" },
+      "description": "Trusted admin role allowlist documents"
+    }
+  }
+}

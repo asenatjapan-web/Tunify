@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8" standalone="no"?>
+<resources>
+    <string name="firestore_database_id" translatable="false">ai-studio-android-mymusic-9d8753e4-73cc-4e36-9910-b34e639ae344</string>
+    <string name="recaptcha_site_key" translatable="false">6LcBUCsuAAAAAMbO57WbJrr-p6YQKyTzeOABJ5Eb</string>
+</resources>

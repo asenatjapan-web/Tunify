@@ -1,0 +1,282 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global safety net: deny everything by default
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isAdmin() {
+      return isSignedIn() && (
+        exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (request.auth.token.email_verified == true &&
+          request.auth.token.email == 'asenatjapan@gmail.com')
+      );
+    }
+
+    function isValidUserDirectory(data, userId) {
+      return data.uid is string && data.uid == userId &&
+        data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 80 &&
+        data.handle is string && data.handle.size() >= 3 && data.handle.size() <= 32 &&
+        data.handle.matches('^[a-z0-9_.]+$') &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 24 &&
+        (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 600)) &&
+        data.shareListeningStatus is bool &&
+        (!('nowPlayingTitle' in data) || (data.nowPlayingTitle is string && data.nowPlayingTitle.size() <= 200)) &&
+        (!('nowPlayingArtist' in data) || (data.nowPlayingArtist is string && data.nowPlayingArtist.size() <= 160)) &&
+        data.playingNow is bool &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendRequest(data) {
+      return data.fromUid is string && data.fromUid.size() >= 1 && data.fromUid.size() <= 128 &&
+        data.toUid is string && data.toUid.size() >= 1 && data.toUid.size() <= 128 &&
+        data.fromUid != data.toUid &&
+        data.fromName is string && data.fromName.size() >= 1 && data.fromName.size() <= 80 &&
+        (!('fromHandle' in data) || (data.fromHandle is string && data.fromHandle.size() <= 40)) &&
+        (!('fromAvatar' in data) || (data.fromAvatar is string && data.fromAvatar.size() <= 600)) &&
+        data.toName is string && data.toName.size() >= 1 && data.toName.size() <= 80 &&
+        (!('toHandle' in data) || (data.toHandle is string && data.toHandle.size() <= 40)) &&
+        (!('toAvatar' in data) || (data.toAvatar is string && data.toAvatar.size() <= 600)) &&
+        data.status in ['pending', 'accepted', 'declined'] &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidFriendship(data) {
+      return data.memberUids is list && data.memberUids.size() == 2 &&
+        data.memberUids[0] is string && data.memberUids[0].size() >= 1 && data.memberUids[0].size() <= 128 &&
+        data.memberUids[1] is string && data.memberUids[1].size() >= 1 && data.memberUids[1].size() <= 128 &&
+        data.memberUids[0] != data.memberUids[1] &&
+        data.createdByUid is string && data.createdByUid.size() >= 1 && data.createdByUid.size() <= 128 &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAppReleaseConfig(data) {
+      return data.latestVersion is string && data.latestVersion.size() >= 1 && data.latestVersion.size() <= 32 &&
+        data.latestVersionCode is int && data.latestVersionCode >= 1 &&
+        (!('changelogAr' in data) || (data.changelogAr is string && data.changelogAr.size() <= 1500)) &&
+        (!('changelogEn' in data) || (data.changelogEn is string && data.changelogEn.size() <= 1500)) &&
+        (!('apkDownloadUrl' in data) || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 600)) &&
+        (!('storeUrl' in data) || (data.storeUrl is string && data.storeUrl.size() <= 600)) &&
+        (!('githubRepo' in data) || (data.githubRepo is string && data.githubRepo.size() <= 160)) &&
+        data.forceUpdate is bool &&
+        data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidBroadcast(data) {
+      return data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
+        data.body is string && data.body.size() >= 1 && data.body.size() <= 1200 &&
+        data.priority in ['normal', 'important', 'update'] &&
+        (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 600)) &&
+        (!('versionTag' in data) || (data.versionTag is string && data.versionTag.size() <= 40)) &&
+        data.authorUid is string && data.authorUid.size() >= 1 && data.authorUid.size() <= 128 &&
+        data.authorName is string && data.authorName.size() >= 1 && data.authorName.size() <= 80 &&
+        data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    // Owner-only private user account & personal library/playlists/artists/stats
+    match /users/{userId} {
+      allow read, write: if isOwner(userId);
+
+      match /favorites/{songId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /library/{songId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /playlists/{playlistId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /artists/{artistId} {
+        allow read, write: if isOwner(userId);
+      }
+
+      match /stats/{statId} {
+        allow read, write: if isOwner(userId);
+      }
+    }
+
+    // Public searchable directory (no PII) for friend discovery & live listening status
+    match /user_directory/{userId} {
+      allow get: if isSignedIn() && isValidId(userId);
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 25;
+
+      allow create: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserDirectory(incoming(), userId) &&
+        incoming().keys().hasAll(['uid', 'displayName', 'handle', 'inviteCode', 'shareListeningStatus', 'playingNow', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'uid', 'displayName', 'handle', 'inviteCode', 'avatarUrl',
+          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow', 'updatedAt'
+        ]);
+
+      allow update: if isOwner(userId) &&
+        isValidId(userId) &&
+        isValidUserDirectory(incoming(), userId) &&
+        incoming().uid == existing().uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'displayName', 'handle', 'inviteCode', 'avatarUrl',
+          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow', 'updatedAt'
+        ]);
+
+      allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Directed friend requests (ID = fromUid_toUid)
+    match /friend_requests/{requestId} {
+      allow get: if isSignedIn() && isValidId(requestId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+      allow list: if isSignedIn() &&
+        (resource.data.fromUid == request.auth.uid || resource.data.toUid == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidFriendRequest(incoming()) &&
+        incoming().fromUid == request.auth.uid &&
+        incoming().status == 'pending' &&
+        requestId == (incoming().fromUid + '_' + incoming().toUid) &&
+        incoming().keys().hasAll(['fromUid', 'toUid', 'fromName', 'toName', 'status', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'fromUid', 'toUid', 'fromName', 'fromHandle', 'fromAvatar',
+          'toName', 'toHandle', 'toAvatar', 'status', 'createdAt', 'updatedAt'
+        ]) &&
+        exists(/databases/$(database)/documents/user_directory/$(incoming().toUid));
+
+      allow update: if isSignedIn() &&
+        isValidId(requestId) &&
+        isValidFriendRequest(incoming()) &&
+        existing().status == 'pending' &&
+        incoming().fromUid == existing().fromUid &&
+        incoming().toUid == existing().toUid &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (request.auth.uid == existing().toUid &&
+            incoming().status in ['accepted', 'declined'] &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['status', 'updatedAt'])) ||
+          (request.auth.uid == existing().fromUid &&
+            incoming().status == 'pending' &&
+            incoming().diff(existing()).affectedKeys().hasOnly(['fromName', 'fromHandle', 'fromAvatar', 'updatedAt']))
+        );
+
+      allow delete: if isSignedIn() && isValidId(requestId) &&
+        (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
+    }
+
+    // Mutual friendships (ID = sorted uidA_uidB)
+    match /friendships/{friendshipId} {
+      allow get: if isSignedIn() && isValidId(friendshipId) &&
+        (request.auth.uid in existing().memberUids);
+      allow list: if isSignedIn() &&
+        (request.auth.uid in resource.data.memberUids);
+
+      allow create: if isSignedIn() &&
+        isValidId(friendshipId) &&
+        isValidFriendship(incoming()) &&
+        (request.auth.uid in incoming().memberUids) &&
+        incoming().createdByUid == request.auth.uid &&
+        (
+          friendshipId == (incoming().memberUids[0] + '_' + incoming().memberUids[1]) ||
+          friendshipId == (incoming().memberUids[1] + '_' + incoming().memberUids[0])
+        ) &&
+        incoming().keys().hasAll(['memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        incoming().keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
+        (
+          (existsAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[0] + '_' + incoming().memberUids[1])) &&
+           getAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[0] + '_' + incoming().memberUids[1])).data.status == 'accepted') ||
+          (existsAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[1] + '_' + incoming().memberUids[0])) &&
+           getAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[1] + '_' + incoming().memberUids[0])).data.status == 'accepted')
+        );
+
+      allow update: if false;
+
+      allow delete: if isSignedIn() && isValidId(friendshipId) &&
+        (request.auth.uid in existing().memberUids);
+    }
+
+    // Global app release config (app_config/release)
+    match /app_config/{docId} {
+      allow get: if isSignedIn() && isValidId(docId);
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+        docId == 'release' &&
+        isValidAppReleaseConfig(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().keys().hasAll(['latestVersion', 'latestVersionCode', 'forceUpdate', 'updatedByUid', 'updatedAt']) &&
+        incoming().keys().hasOnly([
+          'latestVersion', 'latestVersionCode', 'changelogAr', 'changelogEn',
+          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'forceUpdate', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        docId == 'release' &&
+        isValidAppReleaseConfig(incoming()) &&
+        incoming().updatedByUid == request.auth.uid &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'latestVersion', 'latestVersionCode', 'changelogAr', 'changelogEn',
+          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'forceUpdate', 'updatedByUid', 'updatedAt'
+        ]);
+
+      allow delete: if false;
+    }
+
+    // Global admin broadcasts
+    match /broadcasts/{broadcastId} {
+      allow get: if isSignedIn() && isValidId(broadcastId);
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 50;
+
+      allow create: if isAdmin() &&
+        isValidId(broadcastId) &&
+        isValidBroadcast(incoming()) &&
+        incoming().authorUid == request.auth.uid &&
+        incoming().keys().hasAll(['title', 'body', 'priority', 'authorUid', 'authorName', 'createdAt']) &&
+        incoming().keys().hasOnly([
+          'title', 'body', 'priority', 'actionUrl', 'versionTag',
+          'authorUid', 'authorName', 'createdAt'
+        ]);
+
+      allow update: if isAdmin() &&
+        isValidId(broadcastId) &&
+        isValidBroadcast(incoming()) &&
+        incoming().authorUid == existing().authorUid &&
+        incoming().createdAt == existing().createdAt &&
+        incoming().diff(existing()).affectedKeys().hasOnly([
+          'title', 'body', 'priority', 'actionUrl', 'versionTag'
+        ]);
+
+      allow delete: if isAdmin() && isValidId(broadcastId);
+    }
+
+    // Admin role markers (only checked by rules & owner; never client-writable)
+    match /admins/{adminId} {
+      allow get: if isOwner(adminId) && isValidId(adminId);
+      allow list, create, update, delete: if false;
+    }
+  }
+}

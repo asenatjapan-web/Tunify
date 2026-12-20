@@ -68,6 +68,8 @@ import com.example.util.AmbientPalette
 import com.example.util.AppLanguage
 import com.example.util.ArtistNormalizer
 import com.example.util.rememberUpgradeCopy
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 /**
@@ -87,6 +89,7 @@ fun FloatingWidgetOverlay(
     onCycleFx: () -> Unit,
     onOpenNowPlaying: () -> Unit,
     onClose: () -> Unit,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier
 ) {
     val song = playerState.currentSong ?: return
@@ -115,10 +118,6 @@ fun FloatingWidgetOverlay(
         // Keep widget clamped inside screen when switching between collapsed & expanded
         val clampedX = offsetX.coerceIn(marginPx, (maxW - widgetWidthPx - marginPx).coerceAtLeast(marginPx))
         val clampedY = offsetY.coerceIn(marginPx, (maxH - widgetHeightPx - marginPx).coerceAtLeast(marginPx))
-
-        val progress = if (playerState.durationMs > 0L) {
-            (playerState.currentPositionMs.toFloat() / playerState.durationMs.toFloat()).coerceIn(0f, 1f)
-        } else 0f
 
         Box(
             modifier = Modifier
@@ -314,19 +313,38 @@ fun FloatingWidgetOverlay(
 
                         Spacer(modifier = Modifier.height(4.dp))
 
-                        LinearProgressIndicator(
-                            progress = { progress },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(3.dp),
-                            color = palette.accentColor,
-                            trackColor = Color.White.copy(alpha = 0.12f)
+                        FloatingWidgetProgressBar(
+                            durationMs = playerState.durationMs,
+                            fallbackPositionMs = playerState.currentPositionMs,
+                            playbackPositionMsFlow = playbackPositionMsFlow,
+                            accentColor = palette.accentColor
                         )
                     }
                 }
             }
         }
     }
+}
+
+@Composable
+private fun FloatingWidgetProgressBar(
+    durationMs: Long,
+    fallbackPositionMs: Long,
+    playbackPositionMsFlow: StateFlow<Long>?,
+    accentColor: Color
+) {
+    val livePos = playbackPositionMsFlow?.collectAsStateWithLifecycle()?.value ?: fallbackPositionMs
+    val progress = if (durationMs > 0L) {
+        (livePos.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f)
+    } else 0f
+    LinearProgressIndicator(
+        progress = { progress },
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp),
+        color = accentColor,
+        trackColor = Color.White.copy(alpha = 0.12f)
+    )
 }
 
 @Composable

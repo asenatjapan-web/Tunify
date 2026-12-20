@@ -162,6 +162,75 @@ object SpotifyTrackMatcher {
     }
 
     /**
+     * Extended clean query chain used when primary queries return sparse candidates.
+     */
+    fun buildExtendedSearchQueries(rawTitle: String, rawArtist: String): List<String> {
+        val base = buildSearchQueries(rawTitle, rawArtist)
+        val coreTitle = extractCoreTitle(rawTitle)
+        val primaryArtist = extractPrimaryArtist(rawArtist)
+        val audioQuery = listOf(coreTitle, primaryArtist, "audio")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
+        val lyricsQuery = listOf(coreTitle, primaryArtist, "lyrics")
+            .filter { it.isNotBlank() }
+            .joinToString(" ")
+            .trim()
+        return (base + listOfNotNull(audioQuery, lyricsQuery, coreTitle.takeIf { it.length >= 3 }))
+            .filter { it.isNotBlank() }
+            .distinctBy { it.lowercase() }
+            .take(5)
+    }
+
+    /**
+     * Clean fallback selection when strict threshold returns empty (e.g., music video with +25s intro
+     * or transliterated/label channel uploader). Still strictly rejects remixes, slowed, nightcore,
+     * covers, karaoke, live concerts, and 8D versions unless present in the Spotify title.
+     */
+    fun selectRelaxedCleanFallback(
+        candidates: List<RawSearchCandidate>,
+        expectedTitle: String,
+        expectedArtist: String,
+        expectedDurationMs: Long,
+        limit: Int = 5
+    ): List<RawSearchCandidate> {
+        if (candidates.isEmpty()) return emptyList()
+        val eval = evaluateTrackMatch(
+            candidates = candidates,
+            expectedTitle = expectedTitle,
+            expectedArtist = expectedArtist,
+            expectedDurationMs = expectedDurationMs,
+            autoLimit = limit,
+            pickerLimit = limit
+        )
+        if (eval.verifiedForAutoDownload.isNotEmpty()) {
+            return eval.verifiedForAutoDownload
+        }
+        return eval.scoredCandidates
+            .filter { scored ->
+                val cand = scored.candidate
+                val durationCliffCompensation = if ((scored.durationDiffSec ?: 0L) > MAX_DURATION_DIFF_SECONDS) 400 else 0
+                val isOfficialSource = cand.isOfficialArtistChannel ||
+                    cand.isVerifiedChannel ||
+                    cand.rawChannel.endsWith("- topic", ignoreCase = true) ||
+                    cand.rawChannel.endsWith("topic", ignoreCase = true)
+                val strongTitleAndDurationMatch = scored.titleMatchRatio >= 0.85f &&
+                    ((scored.durationDiffSec != null && scored.durationDiffSec <= 40L) || isOfficialSource)
+                val artistPenaltyCompensation = if (!scored.artistMatched && strongTitleAndDurationMatch) 160 else 0
+                val relaxedConfidence = scored.score + durationCliffCompensation + artistPenaltyCompensation
+                !hasNonMusicSignal(cand, expectedTitle) &&
+                    !hasDisallowedVariant(cand.rawTitle, cand.rawChannel, expectedTitle) &&
+                    scored.titleMatchRatio >= 0.55f &&
+                    (scored.durationDiffSec == null || scored.durationDiffSec <= 50L) &&
+                    (scored.artistMatched || strongTitleAndDurationMatch) &&
+                    (cand.durationSeconds == 0L || cand.durationSeconds in 45L..660L) &&
+                    relaxedConfidence >= 120
+            }
+            .take(limit)
+            .map { it.candidate }
+    }
+
+    /**
      * Strictly scores and verifies raw candidates for a Spotify track.
      * Returns `needsReview = true` when no candidate clears the strict confidence bar.
      */
@@ -324,10 +393,10 @@ object SpotifyTrackMatcher {
         if (cand.isVerifiedChannel && !cand.isOfficialArtistChannel) score += 30
         if (OFFICIAL_AUDIO_SIGNALS.any { rawTitleLower.contains(it) }) score += 50
 
-        // Duration scoring & penalty
+        // Duration scoring & penalty (±6s tight match gets highest precision boost)
         if (durationDiffSec != null) {
             score += when {
-                durationDiffSec <= 5L -> 45
+                durationDiffSec <= 6L -> 65
                 durationDiffSec <= 12L -> 25
                 durationDiffSec <= MAX_DURATION_DIFF_SECONDS -> 10
                 else -> -400

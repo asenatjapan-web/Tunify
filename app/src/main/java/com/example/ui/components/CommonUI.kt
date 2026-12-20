@@ -17,6 +17,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -68,15 +69,17 @@ fun SongArtwork(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(shapeRadius)
+    val density = LocalDensity.current
+    val sizePx = with(density) { size.roundToPx().coerceAtLeast(48) }
+    val shape = remember(shapeRadius) { RoundedCornerShape(shapeRadius) }
     val colorIndex = (songId.toInt() % ArtGradients.size).let { if (it < 0) it + ArtGradients.size else it }
-    val gradientColors = ArtGradients[colorIndex]
+    val gradientBrush = remember(colorIndex) { Brush.linearGradient(ArtGradients[colorIndex]) }
 
     Box(
         modifier = modifier
             .size(size)
             .clip(shape)
-            .background(Brush.linearGradient(gradientColors)),
+            .background(gradientBrush),
         contentAlignment = Alignment.Center
     ) {
         val resolvedCover = remember(coverUri) {
@@ -96,7 +99,7 @@ fun SongArtwork(
         }
 
         if (!resolvedCover.isNullOrBlank()) {
-            val request = remember(resolvedCover) {
+            val request = remember(resolvedCover, sizePx) {
                 val data: Any = if (resolvedCover.startsWith("http") || resolvedCover.startsWith("content://")) {
                     resolvedCover
                 } else {
@@ -104,7 +107,8 @@ fun SongArtwork(
                 }
                 ImageRequest.Builder(context)
                     .data(data)
-                    .memoryCacheKey(resolvedCover)
+                    .size(sizePx)
+                    .memoryCacheKey("${resolvedCover}_$sizePx")
                     .diskCacheKey(resolvedCover)
                     .memoryCachePolicy(CachePolicy.ENABLED)
                     .diskCachePolicy(CachePolicy.ENABLED)

@@ -124,6 +124,7 @@ data class TunifyUpgradeCopy(
     val spotifyImportPasteBtn: String,
     val spotifyImportFetchBtn: String,
     val spotifyImportFetching: String,
+    val spotifyImportFetchingProgress: (Int, Int?) -> String,
     val spotifyImportTargetNameLabel: String,
     val spotifyImportSelectAll: String,
     val spotifyImportDeselectAll: String,
@@ -168,7 +169,24 @@ data class TunifyUpgradeCopy(
     val followArtistAction: String,
     val followingArtistAction: String,
     val searchArtistsSectionTitle: String,
-    val quickPlayArtistDesc: String
+    val quickPlayArtistDesc: String,
+
+    // Spotify Now Playing Upgrade, Bass/Clarity, Sleep Timer & Dynamic Lyrics
+    val fxBassClarityTitle: String,
+    val fxBassClarityDesc: String,
+    val aboutArtistTitle: String,
+    val seeMoreLabel: String,
+    val seeLessLabel: String,
+    val officialArtistBadge: String,
+    val subscribersSuffix: String,
+    val libraryTracksByArtist: (Int) -> String,
+    val sleepTimerShort: String,
+    val sleepTimerSheetTitle: String,
+    val sleepTimerOff: String,
+    val sleepTimerEndOfTrack: String,
+    val sleepTimerMinutesValue: (Int) -> String,
+    val lyricsBlurredBackdropTitle: String,
+    val lyricsBlurredBackdropDesc: String
 ) {
     companion object {
         val Arabic = TunifyUpgradeCopy(
@@ -283,6 +301,13 @@ data class TunifyUpgradeCopy(
             spotifyImportPasteBtn = "لصق",
             spotifyImportFetchBtn = "جلب الأغاني",
             spotifyImportFetching = "جاري قراءة القائمة...",
+            spotifyImportFetchingProgress = { fetched, total ->
+                when {
+                    total != null && total > 0 -> "جاري جلب $fetched / $total أغنية..."
+                    fetched > 0 -> "جاري جلب $fetched أغنية..."
+                    else -> "جاري قراءة القائمة..."
+                }
+            },
             spotifyImportTargetNameLabel = "اسم القائمة في تونيفاي",
             spotifyImportSelectAll = "تحديد الكل",
             spotifyImportDeselectAll = "إلغاء التحديد",
@@ -325,7 +350,23 @@ data class TunifyUpgradeCopy(
             followArtistAction = "متابعة الفنان",
             followingArtistAction = "مُتابَع • إلغاء المتابعة",
             searchArtistsSectionTitle = "الفنانون",
-            quickPlayArtistDesc = "تشغيل أغاني الفنان"
+            quickPlayArtistDesc = "تشغيل أغاني الفنان",
+
+            fxBassClarityTitle = "تعزيز البيس والنقاء (Bass & Clarity)",
+            fxBassClarityDesc = "معادل احترافي يرفع عمق البيس وصفاء الصوت (+2.4 dB بدون تشويش)",
+            aboutArtistTitle = "عن الفنان",
+            seeMoreLabel = "عرض المزيد",
+            seeLessLabel = "عرض أقل",
+            officialArtistBadge = "فنان موثق",
+            subscribersSuffix = "متابع على القناة",
+            libraryTracksByArtist = { c -> "$c أغنية في مكتبتك" },
+            sleepTimerShort = "مؤقت النوم",
+            sleepTimerSheetTitle = "مؤقت إيقاف التشغيل",
+            sleepTimerOff = "إيقاف المؤقت",
+            sleepTimerEndOfTrack = "نهاية الأغنية الحالية",
+            sleepTimerMinutesValue = { m -> "$m دقيقة" },
+            lyricsBlurredBackdropTitle = "خلفية غلاف ضبابية للكلمات",
+            lyricsBlurredBackdropDesc = "عرض غلاف الأغنية بشكل ضبابي ناعم بدلاً من التدرج اللوني فقط"
         )
 
         val English = TunifyUpgradeCopy(
@@ -440,6 +481,13 @@ data class TunifyUpgradeCopy(
             spotifyImportPasteBtn = "Paste",
             spotifyImportFetchBtn = "Load Tracks",
             spotifyImportFetching = "Loading playlist...",
+            spotifyImportFetchingProgress = { fetched, total ->
+                when {
+                    total != null && total > 0 -> "Fetching $fetched / $total tracks..."
+                    fetched > 0 -> "Fetched $fetched tracks..."
+                    else -> "Loading playlist..."
+                }
+            },
             spotifyImportTargetNameLabel = "Tunify Playlist Name",
             spotifyImportSelectAll = "Select All",
             spotifyImportDeselectAll = "Deselect All",
@@ -482,7 +530,23 @@ data class TunifyUpgradeCopy(
             followArtistAction = "Follow Artist",
             followingArtistAction = "Following • Unfollow",
             searchArtistsSectionTitle = "Artists",
-            quickPlayArtistDesc = "Play artist tracks"
+            quickPlayArtistDesc = "Play artist tracks",
+
+            fxBassClarityTitle = "Bass & Clarity Enhancer",
+            fxBassClarityDesc = "Clean punchy low-end & crisp vocal lift (+2.4 dB zero clipping)",
+            aboutArtistTitle = "About the artist",
+            seeMoreLabel = "see more",
+            seeLessLabel = "see less",
+            officialArtistBadge = "Verified Artist",
+            subscribersSuffix = "channel subscribers",
+            libraryTracksByArtist = { c -> if (c == 1) "1 track in your library" else "$c tracks in your library" },
+            sleepTimerShort = "Sleep Timer",
+            sleepTimerSheetTitle = "Sleep Timer",
+            sleepTimerOff = "Turn off timer",
+            sleepTimerEndOfTrack = "End of track",
+            sleepTimerMinutesValue = { m -> "$m minutes" },
+            lyricsBlurredBackdropTitle = "Blurred Album Art Lyrics Backdrop",
+            lyricsBlurredBackdropDesc = "Use a soft darkened album-art backdrop behind synced lyrics"
         )
     }
 }

@@ -86,12 +86,20 @@ import androidx.compose.ui.unit.sp
 import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.unit.LayoutDirection
+import androidx.compose.material.icons.filled.Wallpaper
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
+import com.example.util.AmbientPalette
+import com.example.util.ColorExtractor
 import com.example.model.LyricLine
 import com.example.model.LyricsState
 import com.example.model.PlayerState
 import com.example.model.Song
 import com.example.util.appStrings
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
 import kotlin.math.abs
 
@@ -109,6 +117,10 @@ fun FullScreenLyricsView(
     onExitFullScreen: () -> Unit,
     onRetryLyrics: (() -> Unit)? = null,
     onImportLyricsFromUrl: ((String) -> Unit)? = null,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
+    palette: AmbientPalette? = null,
+    useBlurredArtworkBackdrop: Boolean = false,
+    onToggleBlurredBackdrop: ((Boolean) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     BackHandler { onExitFullScreen() }
@@ -121,7 +133,7 @@ fun FullScreenLyricsView(
     var showImportUrlDialog by remember { mutableStateOf(false) }
     var importUrlInput by remember { mutableStateOf("") }
 
-    val currentPositionMs = playerState.currentPositionMs
+    val currentPositionMs = playbackPositionMsFlow?.collectAsStateWithLifecycle()?.value ?: playerState.currentPositionMs
 
     // Binary search for active lyric line index with time-offset threshold for natural vocal sync
     val activeLineIndex by remember(lyricsState.lines, currentPositionMs) {
@@ -175,28 +187,78 @@ fun FullScreenLyricsView(
         prevPos = currentPositionMs
     }
 
-    val primaryColor = MaterialTheme.colorScheme.primary
-    val bgGradient = remember(primaryColor) {
-        Brush.verticalGradient(
-            colorStops = arrayOf(
-                0.0f to primaryColor.copy(alpha = 0.22f),
-                0.38f to Color(0xFF181818),
-                1.0f to Color(0xFF121212)
-            )
-        )
+    val resolvedPalette = palette ?: remember(song.id, song.title) {
+        ColorExtractor.deterministicPalette(song.title)
     }
+    val animTop by animateColorAsState(
+        targetValue = resolvedPalette.primaryGlow,
+        animationSpec = tween(durationMillis = 900),
+        label = "fsLyricsTop"
+    )
+    val animMid by animateColorAsState(
+        targetValue = resolvedPalette.secondaryGlow,
+        animationSpec = tween(durationMillis = 900),
+        label = "fsLyricsMid"
+    )
+    val animAccent by animateColorAsState(
+        targetValue = resolvedPalette.accentColor,
+        animationSpec = tween(durationMillis = 900),
+        label = "fsLyricsAccent"
+    )
+    val coverUri = song.coverUri ?: song.artworkUrl
 
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(Color(0xFF121212))
-            .background(bgGradient)
-            .statusBarsPadding()
-            .navigationBarsPadding()
+            .background(Color(0xFF0A0A0E))
             .testTag("fullscreen_lyrics_view")
     ) {
+        if (useBlurredArtworkBackdrop && !coverUri.isNullOrBlank()) {
+            // Fast 64px sampled artwork upscaled behind dark scrim -> smooth 60-120fps soft backdrop with ZERO RenderEffect lag
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(coverUri)
+                    .size(64, 64)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to animTop.copy(alpha = 0.42f),
+                                0.45f to Color(0xFF0A0A0E).copy(alpha = 0.72f),
+                                1.0f to Color(0xFF0A0A0E).copy(alpha = 0.92f)
+                            )
+                        )
+                    )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to animTop.copy(alpha = 0.78f),
+                                0.48f to animMid.copy(alpha = 0.56f),
+                                1.0f to Color(0xFF0A0A0E)
+                            )
+                        )
+                    )
+            )
+        }
+
         Column(
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .navigationBarsPadding()
         ) {
             // Top Bar
             Row(
@@ -209,8 +271,8 @@ fun FullScreenLyricsView(
                 IconButton(
                     onClick = onExitFullScreen,
                     modifier = Modifier
-                        .size(40.dp)
-                        .background(Color.White.copy(alpha = 0.15f), CircleShape)
+                        .size(48.dp)
+                        .background(Color.White.copy(alpha = 0.14f), CircleShape)
                         .testTag("fullscreen_lyrics_close")
                 ) {
                     Icon(
@@ -223,7 +285,9 @@ fun FullScreenLyricsView(
 
                 Column(
                     horizontalAlignment = Alignment.CenterHorizontally,
-                    modifier = Modifier.weight(1f).padding(horizontal = 12.dp)
+                    modifier = Modifier
+                        .weight(1f)
+                        .padding(horizontal = 10.dp)
                 ) {
                     Text(
                         text = song.title,
@@ -235,41 +299,69 @@ fun FullScreenLyricsView(
                     Text(
                         text = song.artist,
                         style = MaterialTheme.typography.bodySmall,
-                        color = Color.White.copy(alpha = 0.7f),
+                        color = Color.White.copy(alpha = 0.78f),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
                     )
                 }
 
-                // Follow Artist Chip in full screen
-                FilterChip(
-                    selected = isArtistFollowed,
-                    onClick = { onToggleFollowArtist(song.artist) },
-                    label = {
-                        Text(
-                            text = if (isArtistFollowed) strings.followingBtn else strings.followBtn,
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.Bold
-                        )
-                    },
-                    leadingIcon = {
-                        Icon(
-                            imageVector = if (isArtistFollowed) Icons.Default.Check else Icons.Default.Add,
-                            contentDescription = null,
-                            modifier = Modifier.size(14.dp)
-                        )
-                    },
-                    colors = FilterChipDefaults.filterChipColors(
-                        selectedContainerColor = MaterialTheme.colorScheme.primary,
-                        selectedLabelColor = MaterialTheme.colorScheme.onPrimary,
-                        selectedLeadingIconColor = MaterialTheme.colorScheme.onPrimary,
-                        containerColor = Color.White.copy(alpha = 0.15f),
-                        labelColor = Color.White,
-                        iconColor = Color.White
-                    ),
-                    shape = RoundedCornerShape(20.dp),
-                    modifier = Modifier.height(32.dp).testTag("fullscreen_follow_artist_btn")
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    if (onToggleBlurredBackdrop != null) {
+                        IconButton(
+                            onClick = { onToggleBlurredBackdrop(!useBlurredArtworkBackdrop) },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .background(
+                                    if (useBlurredArtworkBackdrop) animAccent.copy(alpha = 0.35f)
+                                    else Color.White.copy(alpha = 0.14f),
+                                    CircleShape
+                                )
+                                .testTag("fullscreen_lyrics_backdrop_toggle")
+                        ) {
+                            Icon(
+                                imageVector = Icons.Default.Wallpaper,
+                                contentDescription = "Toggle Blurred Art Backdrop",
+                                tint = Color.White,
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+
+                    // Follow Artist Chip in full screen
+                    FilterChip(
+                        selected = isArtistFollowed,
+                        onClick = { onToggleFollowArtist(song.artist) },
+                        label = {
+                            Text(
+                                text = if (isArtistFollowed) strings.followingBtn else strings.followBtn,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold
+                            )
+                        },
+                        leadingIcon = {
+                            Icon(
+                                imageVector = if (isArtistFollowed) Icons.Default.Check else Icons.Default.Add,
+                                contentDescription = null,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = Color(0xFF1DB954),
+                            selectedLabelColor = Color.Black,
+                            selectedLeadingIconColor = Color.Black,
+                            containerColor = Color.White.copy(alpha = 0.15f),
+                            labelColor = Color.White,
+                            iconColor = Color.White
+                        ),
+                        shape = RoundedCornerShape(20.dp),
+                        modifier = Modifier
+                            .height(34.dp)
+                            .testTag("fullscreen_follow_artist_btn")
+                    )
+                }
             }
 
             // Main Lyrics Area
@@ -316,8 +408,8 @@ fun FullScreenLyricsView(
                                 )
 
                                 val textColor by animateColorAsState(
-                                    targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.38f),
-                                    animationSpec = tween(300),
+                                    targetValue = if (isActive) Color.White else Color.White.copy(alpha = 0.44f),
+                                    animationSpec = tween(260),
                                     label = "color"
                                 )
 
@@ -464,7 +556,7 @@ fun FullScreenLyricsView(
 
             // Bottom Mini Player Controls (Fixed LTR)
             Surface(
-                color = Color(0xFF181818).copy(alpha = 0.94f),
+                color = Color(0xFF0A0A0E).copy(alpha = 0.82f),
                 shape = RoundedCornerShape(topStart = 24.dp, topEnd = 24.dp),
                 modifier = Modifier.fillMaxWidth()
             ) {
@@ -480,10 +572,10 @@ fun FullScreenLyricsView(
                             currentPositionMs = currentPositionMs,
                             durationMs = playerState.durationMs,
                             onSeek = onSeek,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                            inactiveTrackColor = Color.White.copy(alpha = 0.2f),
+                            activeTrackColor = Color.White,
+                            inactiveTrackColor = Color.White.copy(alpha = 0.24f),
                             thumbColor = Color.White,
-                            timestampColor = Color.White.copy(alpha = 0.7f),
+                            timestampColor = Color.White.copy(alpha = 0.72f),
                             timestampStyle = MaterialTheme.typography.labelSmall,
                             testTagName = "fullscreen_lyrics_slider",
                             modifier = Modifier.fillMaxWidth()
@@ -497,7 +589,7 @@ fun FullScreenLyricsView(
                             horizontalArrangement = Arrangement.SpaceEvenly,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            IconButton(onClick = onPrevious) {
+                            IconButton(onClick = onPrevious, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.SkipPrevious,
                                     contentDescription = strings.nowPlayingPrevious,
@@ -509,20 +601,20 @@ fun FullScreenLyricsView(
                             Surface(
                                 onClick = onTogglePlayPause,
                                 shape = CircleShape,
-                                color = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(54.dp)
+                                color = Color.White,
+                                modifier = Modifier.size(56.dp)
                             ) {
                                 Box(contentAlignment = Alignment.Center) {
                                     Icon(
                                         imageVector = if (playerState.isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow,
                                         contentDescription = if (playerState.isPlaying) strings.nowPlayingPause else strings.nowPlayingPlay,
-                                        tint = MaterialTheme.colorScheme.onPrimary,
-                                        modifier = Modifier.size(30.dp)
+                                        tint = Color(0xFF121212),
+                                        modifier = Modifier.size(32.dp)
                                     )
                                 }
                             }
 
-                            IconButton(onClick = onNext) {
+                            IconButton(onClick = onNext, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.SkipNext,
                                     contentDescription = strings.nowPlayingNext,
@@ -531,11 +623,11 @@ fun FullScreenLyricsView(
                                 )
                             }
 
-                            IconButton(onClick = onExitFullScreen) {
+                            IconButton(onClick = onExitFullScreen, modifier = Modifier.size(48.dp)) {
                                 Icon(
                                     Icons.Default.FullscreenExit,
                                     contentDescription = strings.close,
-                                    tint = Color.White.copy(alpha = 0.8f),
+                                    tint = Color.White.copy(alpha = 0.85f),
                                     modifier = Modifier.size(24.dp)
                                 )
                             }

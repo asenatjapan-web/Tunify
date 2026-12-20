@@ -70,6 +70,8 @@ import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
@@ -123,6 +125,7 @@ fun SpotifyPlaylistImportScreen(
     onOpenCreatedPlaylist: (Long) -> Unit,
     onResetImport: () -> Unit,
     onBack: () -> Unit,
+    trackProgressFlow: StateFlow<Map<String, Float>>? = null,
     modifier: Modifier = Modifier
 ) {
     val language = LocalAppLanguage.current
@@ -320,7 +323,14 @@ fun SpotifyPlaylistImportScreen(
                                         )
                                         Spacer(modifier = Modifier.width(8.dp))
                                         Text(
-                                            text = copy.spotifyImportFetching,
+                                            text = if (state.fetchedTrackCount > 0) {
+                                                copy.spotifyImportFetchingProgress(
+                                                    state.fetchedTrackCount,
+                                                    state.totalExpectedTracks
+                                                )
+                                            } else {
+                                                copy.spotifyImportFetching
+                                            },
                                             fontWeight = FontWeight.Bold,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis
@@ -743,10 +753,15 @@ fun SpotifyPlaylistImportScreen(
                     }
 
                     // 4. Track Checklist & Live Batch Status Items
-                    items(state.tracks, key = { it.id }) { track ->
+                    items(
+                        items = state.tracks,
+                        key = { it.id },
+                        contentType = { "spotify_track" }
+                    ) { track ->
                         SpotifyTrackImportRow(
                             item = track,
                             canToggleSelection = canEditSelection && track.status == SpotifyTrackImportStatus.PENDING,
+                            trackProgressFlow = if (track.status == SpotifyTrackImportStatus.DOWNLOADING) trackProgressFlow else null,
                             onToggleSelection = { onToggleTrackSelection(track.id) },
                             onRetryTrack = { onRetrySingleTrack(track.id) },
                             onFixMatch = { onOpenFixMatch(track.id) }
@@ -774,6 +789,7 @@ fun SpotifyPlaylistImportScreen(
 private fun SpotifyTrackImportRow(
     item: SpotifyPlaylistTrackItem,
     canToggleSelection: Boolean,
+    trackProgressFlow: StateFlow<Map<String, Float>>? = null,
     onToggleSelection: () -> Unit,
     onRetryTrack: () -> Unit,
     onFixMatch: () -> Unit
@@ -930,22 +946,11 @@ private fun SpotifyTrackImportRow(
                     }
 
                     SpotifyTrackImportStatus.DOWNLOADING -> {
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            CircularProgressIndicator(
-                                progress = { item.progress.coerceIn(0.05f, 1f) },
-                                modifier = Modifier.size(18.dp),
-                                strokeWidth = 2.2.dp,
-                                color = SpotifyGreen
-                            )
-                            Text(
-                                text = "${(item.progress * 100).toInt().coerceIn(1, 99)}%",
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabularNums(),
-                                color = SpotifyGreen
-                            )
-                        }
+                        SpotifyDownloadingBadge(
+                            trackId = item.id,
+                            fallbackProgress = item.progress,
+                            trackProgressFlow = trackProgressFlow
+                        )
                     }
 
                     SpotifyTrackImportStatus.SAVED -> {
@@ -994,14 +999,10 @@ private fun SpotifyTrackImportRow(
 
             if (item.status == SpotifyTrackImportStatus.DOWNLOADING) {
                 Spacer(modifier = Modifier.height(6.dp))
-                LinearProgressIndicator(
-                    progress = { item.progress.coerceIn(0f, 1f) },
-                    color = SpotifyGreen,
-                    trackColor = Color.White.copy(alpha = 0.08f),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(3.dp)
-                        .clip(RoundedCornerShape(2.dp))
+                SpotifyDownloadingLinearBar(
+                    trackId = item.id,
+                    fallbackProgress = item.progress,
+                    trackProgressFlow = trackProgressFlow
                 )
             }
 
@@ -1374,6 +1375,51 @@ private fun SpotifyFixMatchBottomSheet(
             }
         }
     }
+}
+
+@Composable
+private fun SpotifyDownloadingBadge(
+    trackId: String,
+    fallbackProgress: Float,
+    trackProgressFlow: StateFlow<Map<String, Float>>?
+) {
+    val liveMap = trackProgressFlow?.collectAsStateWithLifecycle()?.value
+    val liveProgress = (liveMap?.get(trackId) ?: fallbackProgress).coerceIn(0.05f, 1f)
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        CircularProgressIndicator(
+            progress = { liveProgress },
+            modifier = Modifier.size(18.dp),
+            strokeWidth = 2.2.dp,
+            color = SpotifyGreen
+        )
+        Text(
+            text = "${(liveProgress * 100).toInt().coerceIn(1, 99)}%",
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold).tabularNums(),
+            color = SpotifyGreen
+        )
+    }
+}
+
+@Composable
+private fun SpotifyDownloadingLinearBar(
+    trackId: String,
+    fallbackProgress: Float,
+    trackProgressFlow: StateFlow<Map<String, Float>>?
+) {
+    val liveMap = trackProgressFlow?.collectAsStateWithLifecycle()?.value
+    val liveProgress = (liveMap?.get(trackId) ?: fallbackProgress).coerceIn(0f, 1f)
+    LinearProgressIndicator(
+        progress = { liveProgress },
+        color = SpotifyGreen,
+        trackColor = Color.White.copy(alpha = 0.08f),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(3.dp)
+            .clip(RoundedCornerShape(2.dp))
+    )
 }
 
 @Composable

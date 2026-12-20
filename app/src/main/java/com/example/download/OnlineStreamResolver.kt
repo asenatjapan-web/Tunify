@@ -17,12 +17,15 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 import okhttp3.Dispatcher
+import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
 import java.io.File
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URI
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
@@ -47,7 +50,16 @@ object OnlineStreamResolver {
         maxRequestsPerHost = 16
     }
 
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            return if (v4.isNotEmpty()) v4 + all.filter { it !is Inet4Address } else all
+        }
+    }
+
     private val client = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .dispatcher(sharedDispatcher)
         .connectTimeout(10, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
@@ -56,6 +68,7 @@ object OnlineStreamResolver {
         .build()
 
     private val fastProbeClient = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .dispatcher(sharedDispatcher)
         .connectTimeout(5500, TimeUnit.MILLISECONDS)
         .readTimeout(6500, TimeUnit.MILLISECONDS)
@@ -71,7 +84,7 @@ object OnlineStreamResolver {
     @Volatile
     private var fastestInvidiousMirror: String? = null
 
-    private const val MIRROR_RACE_TIMEOUT_MS = 6000L
+    private const val MIRROR_RACE_TIMEOUT_MS = 4200L
     private const val USER_AGENT =
         "Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Mobile Safari/537.36"
     private const val DESKTOP_USER_AGENT =
@@ -112,10 +125,13 @@ object OnlineStreamResolver {
         context: Context? = null,
         onProgress: ((Float, String) -> Unit)? = null,
         expectedDurationMs: Long = 0L,
-        forceRefresh: Boolean = false
+        forceRefresh: Boolean = false,
+        runFallbackSearchIfDirectFails: Boolean = true
     ): String? = withContext(Dispatchers.IO) {
         val rawInput = youtubeUrl.trim()
-        if (rawInput.isNotBlank() &&
+        val isScSearch = rawInput.startsWith("scsearch:", ignoreCase = true)
+        if (!isScSearch &&
+            rawInput.isNotBlank() &&
             !rawInput.startsWith("/") &&
             !com.example.util.UrlSecurityValidator.isSafePublicHttpUrl(rawInput, resolveDns = true)
         ) {
@@ -127,7 +143,7 @@ object OnlineStreamResolver {
         var effectiveTitle = title?.trim()
         var effectiveArtist = artist?.trim()
         var effectiveDurationMs = expectedDurationMs
-        val explicitYouTubeVideoId = AudioDownloadManager.extractYouTubeId(rawInput)
+        val explicitYouTubeVideoId = if (isScSearch) null else AudioDownloadManager.extractYouTubeId(rawInput)
         var videoId = explicitYouTubeVideoId
 
         val cacheIdentifier = videoId ?: rawInput.ifBlank { "${effectiveTitle}_${effectiveArtist}" }
@@ -361,10 +377,10 @@ object OnlineStreamResolver {
             }?.let { return@withContext it }
         }
 
-        // 6. Verified Auto-Fallback (SoundCloud + Alternate Official YouTube `- Topic`/`VEVO` + Audius)
-        if (!isPlaceholderTitle(effectiveTitle)) {
+        // 6. Multi-Engine Auto-Fallback (SoundCloud + Alternate YouTube `- Topic`/`VEVO`/Clean + Audius)
+        if (runFallbackSearchIfDirectFails && !isPlaceholderTitle(effectiveTitle)) {
             val realTitle = effectiveTitle!!
-            onProgress?.invoke(0.80f, "جارِ التحويل لمصادر صوتية موثوقة مطابقة (80%)...")
+            onProgress?.invoke(0.76f, "جارِ التحويل لمصادر صوتية بديلة موثوقة (76%)...")
 
             // 6a. SoundCloud verified match (supports bilingual YouTube titles & auto-refreshes client_id)
             val scStream = SoundCloudStreamResolver.resolveStreamByQuery(
@@ -374,60 +390,90 @@ object OnlineStreamResolver {
             )
             tryCommitCandidate(scStream, "SoundCloud Verified")?.let { return@withContext it }
 
-            // 6b. Alternate official YouTube uploads (`- Topic`, `VEVO`, official audio) excluding failed videoId
-            if (!explicitYouTubeVideoId.isNullOrBlank()) {
-                val searchQueries = buildBilingualSearchQueries(realTitle, effectiveArtist)
-                val triedVideoIds = hashSetOf(explicitYouTubeVideoId)
-                val ytEngine = YouTubeSearchEngine()
+            // 6b. Alternate official/clean YouTube uploads (runs even if videoId wasn't explicit, excluding failed IDs)
+            val searchQueries = buildBilingualSearchQueries(realTitle, effectiveArtist)
+            val triedVideoIds = hashSetOf<String>()
+            if (!videoId.isNullOrBlank()) triedVideoIds.add(videoId)
+            val ytEngine = YouTubeSearchEngine()
 
-                for (altQuery in searchQueries) {
-                    try {
-                        val altCandidates = ytEngine.searchRawCandidates(altQuery)
-                            .filter { it.videoId !in triedVideoIds }
-                        val altVerifiedList = SearchRanker.selectBestVerifiedCandidates(
-                            candidates = altCandidates,
-                            expectedTitle = realTitle,
-                            expectedArtist = effectiveArtist,
-                            expectedDurationMs = effectiveDurationMs,
-                            limit = 4
-                        )
-                        for (altVerified in altVerifiedList) {
-                            if (!triedVideoIds.add(altVerified.videoId)) continue
-                            val altExtraction = resolveYouTubeInnerTubeStreamsParallel(altVerified.videoId)
-                            for (cand in altExtraction.candidates.take(6)) {
-                                tryCommitCandidate(cand.url, cand.label, cand.headers)?.let { return@withContext it }
-                            }
-                            val altMirrors = resolvePipedAndInvidiousParallel(altVerified.videoId)
-                            for (mirrorCand in altMirrors.take(6)) {
-                                tryCommitCandidate(mirrorCand.url, mirrorCand.label, mirrorCand.headers)?.let { return@withContext it }
-                            }
-                            resolveAndCommitConvertersAndCobalt(altVerified.videoId) { cand, suffix ->
-                                tryCommitCandidate(cand.url, cand.label, cand.headers, attemptSuffix = suffix)
-                            }?.let { return@withContext it }
+            val collectedAltCandidates = linkedMapOf<String, SearchRanker.RawSearchCandidate>()
+            for (altQuery in searchQueries) {
+                try {
+                    val altCandidates = ytEngine.searchRawCandidates(altQuery)
+                        .filter { it.videoId !in triedVideoIds }
+                    altCandidates.forEach { collectedAltCandidates.putIfAbsent(it.videoId, it) }
+
+                    val altVerifiedList = SearchRanker.selectBestVerifiedCandidates(
+                        candidates = altCandidates,
+                        expectedTitle = realTitle,
+                        expectedArtist = effectiveArtist,
+                        expectedDurationMs = effectiveDurationMs,
+                        limit = 4
+                    )
+                    for (altVerified in altVerifiedList) {
+                        if (!triedVideoIds.add(altVerified.videoId)) continue
+                        val altExtraction = resolveYouTubeInnerTubeStreamsParallel(altVerified.videoId)
+                        for (cand in altExtraction.candidates.take(6)) {
+                            tryCommitCandidate(cand.url, cand.label, cand.headers)?.let { return@withContext it }
                         }
-                    } catch (ce: CancellationException) {
-                        throw ce
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Alternate official YouTube fallback failed for '$altQuery': ${e.message}")
+                        val altMirrors = resolvePipedAndInvidiousParallel(altVerified.videoId)
+                        for (mirrorCand in altMirrors.take(6)) {
+                            tryCommitCandidate(mirrorCand.url, mirrorCand.label, mirrorCand.headers)?.let { return@withContext it }
+                        }
+                        resolveAndCommitConvertersAndCobalt(altVerified.videoId) { cand, suffix ->
+                            tryCommitCandidate(cand.url, cand.label, cand.headers, attemptSuffix = suffix)
+                        }?.let { return@withContext it }
                     }
+                } catch (ce: CancellationException) {
+                    throw ce
+                } catch (e: Exception) {
+                    Log.w(TAG, "Alternate official YouTube fallback failed for '$altQuery': ${e.message}")
                 }
             }
 
-            // 6c. Audius open music API fallback
+            // 6c. Relaxed clean YouTube pass (rejects remix/slowed/nightcore/covers/karaoke, accepts alternate clean uploads)
+            val relaxedAlt = com.example.util.SpotifyTrackMatcher.selectRelaxedCleanFallback(
+                candidates = collectedAltCandidates.values.filter { it.videoId !in triedVideoIds },
+                expectedTitle = realTitle,
+                expectedArtist = effectiveArtist.orEmpty(),
+                expectedDurationMs = effectiveDurationMs,
+                limit = 4
+            )
+            for (altCand in relaxedAlt) {
+                if (!triedVideoIds.add(altCand.videoId)) continue
+                val altExtraction = resolveYouTubeInnerTubeStreamsParallel(altCand.videoId)
+                for (cand in altExtraction.candidates.take(5)) {
+                    tryCommitCandidate(cand.url, cand.label, cand.headers)?.let { return@withContext it }
+                }
+                val altMirrors = resolvePipedAndInvidiousParallel(altCand.videoId)
+                for (mirrorCand in altMirrors.take(5)) {
+                    tryCommitCandidate(mirrorCand.url, mirrorCand.label, mirrorCand.headers)?.let { return@withContext it }
+                }
+                resolveAndCommitConvertersAndCobalt(altCand.videoId) { cand, suffix ->
+                    tryCommitCandidate(cand.url, cand.label, cand.headers, attemptSuffix = suffix)
+                }?.let { return@withContext it }
+            }
+
+            // 6d. Audius open music API fallback
             val audiusStream = resolveAudiusVerifiedStream(realTitle, effectiveArtist, effectiveDurationMs)
             tryCommitCandidate(audiusStream, "Audius Verified")?.let { return@withContext it }
         }
 
-        onProgress?.invoke(0f, "تعذر استخراج الملف الصوتي من هذا الرابط")
+        onProgress?.invoke(0f, "لم تكتمل الاستجابة من المصادر الحالية — جرّب مرة أخرى")
         null
     }
 
     private fun buildBilingualSearchQueries(rawTitle: String, rawArtist: String?): List<String> {
         val queries = linkedSetOf<String>()
-        val cleanArtist = rawArtist
-            ?.takeUnless { it.equals("YouTube", true) || it.equals("فنان غير معروف", true) || it.equals("Unknown Artist", true) }
-            ?.trim()
+        val cleanArtist = com.example.util.SpotifyTrackMatcher.extractPrimaryArtist(rawArtist.orEmpty())
+            .takeUnless { it.equals("YouTube", true) || it.equals("فنان غير معروف", true) || it.equals("Unknown Artist", true) }
             .orEmpty()
+        val coreTitle = com.example.util.SpotifyTrackMatcher.extractCoreTitle(rawTitle)
+
+        if (coreTitle.isNotBlank()) {
+            val cleanFull = listOf(cleanArtist, coreTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
+            if (cleanFull.isNotBlank()) queries.add(cleanFull)
+        }
 
         val full = listOf(cleanArtist, rawTitle).filter { it.isNotBlank() }.joinToString(" ").trim()
         if (full.isNotBlank()) queries.add(full)
@@ -476,9 +522,13 @@ object OnlineStreamResolver {
 
     suspend fun resolveSpotifyMetadata(spotifyUrl: String): Pair<String, String>? = withContext(Dispatchers.IO) {
         try {
-            val resolvedUrl = if (spotifyUrl.contains("spotify.link", ignoreCase = true)) {
+            val resolvedUrl = if (SpotifyPlaylistParser.isShortLink(spotifyUrl)) {
                 val req = Request.Builder().url(spotifyUrl).header("User-Agent", USER_AGENT).build()
-                client.newCall(req).execute().use { it.request.url.toString() }
+                client.newCall(req).execute().use { resp ->
+                    val u = resp.request.url.toString()
+                    if (u.contains("open.spotify.com/")) u
+                    else SpotifyPlaylistParser.extractSpotifyUrlFromHtml(resp.body?.string().orEmpty()) ?: u
+                }
             } else {
                 spotifyUrl
             }
@@ -609,13 +659,16 @@ object OnlineStreamResolver {
                 priority = 2
             ),
             ClientProfile(
-                name = "TVHTML5",
-                clientNameId = "7",
-                version = "7.20250219.12.00",
-                userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                name = "ANDROID",
+                clientNameId = "3",
+                version = "20.10.38",
+                userAgent = "com.google.android.youtube/20.10.38 (Linux; U; Android 14; Pixel 8) gzip",
                 extraContext = mapOf(
-                    "clientScreen" to "WATCH",
-                    "platform" to "TV"
+                    "deviceMake" to "Google",
+                    "deviceModel" to "Pixel 8",
+                    "osName" to "Android",
+                    "osVersion" to "14",
+                    "androidSdkVersion" to 34
                 ),
                 priority = 3
             ),
@@ -629,13 +682,24 @@ object OnlineStreamResolver {
                 priority = 4
             ),
             ClientProfile(
+                name = "TVHTML5",
+                clientNameId = "7",
+                version = "7.20250219.12.00",
+                userAgent = "Mozilla/5.0 (ChromiumStylePlatform) Cobalt/Version",
+                extraContext = mapOf(
+                    "clientScreen" to "WATCH",
+                    "platform" to "TV"
+                ),
+                priority = 5
+            ),
+            ClientProfile(
                 name = "WEB_EMBEDDED_PLAYER",
                 clientNameId = "56",
                 version = "1.20250219.01.00",
                 userAgent = DESKTOP_USER_AGENT,
                 extraContext = mapOf("clientScreen" to "EMBED"),
                 includeThirdPartyEmbed = true,
-                priority = 5
+                priority = 6
             ),
             ClientProfile(
                 name = "ANDROID_CREATOR",
@@ -649,7 +713,29 @@ object OnlineStreamResolver {
                     "osVersion" to "14",
                     "androidSdkVersion" to 34
                 ),
-                priority = 6
+                priority = 7
+            ),
+            ClientProfile(
+                name = "MWEB",
+                clientNameId = "2",
+                version = "2.20250219.01.00",
+                userAgent = USER_AGENT,
+                extraContext = mapOf("clientScreen" to "WATCH"),
+                priority = 8
+            ),
+            ClientProfile(
+                name = "ANDROID_MUSIC",
+                clientNameId = "21",
+                version = "7.29.52",
+                userAgent = "com.google.android.apps.youtube.music/7.29.52 (Linux; U; Android 14; Pixel 8) gzip",
+                extraContext = mapOf(
+                    "deviceMake" to "Google",
+                    "deviceModel" to "Pixel 8",
+                    "osName" to "Android",
+                    "osVersion" to "14",
+                    "androidSdkVersion" to 34
+                ),
+                priority = 9
             )
         )
 
@@ -749,6 +835,18 @@ object OnlineStreamResolver {
                     fastProbeClient.newCall(req).execute().use { resp ->
                         if (!resp.isSuccessful) return@use
                         val html = resp.body?.string() ?: return@use
+                        if (foundTitle.get().isNullOrBlank()) {
+                            val titleM = Pattern.compile("<title>(.*?)</title>", Pattern.CASE_INSENSITIVE or Pattern.DOTALL).matcher(html)
+                            if (titleM.find()) {
+                                val cleanPageTitle = titleM.group(1)
+                                    ?.replace(" - YouTube", "", ignoreCase = true)
+                                    ?.trim()
+                                    .orEmpty()
+                                if (cleanPageTitle.isNotBlank() && !cleanPageTitle.equals("YouTube", ignoreCase = true)) {
+                                    foundTitle.compareAndSet(null, cleanPageTitle)
+                                }
+                            }
+                        }
                         val matcher = Pattern.compile("var ytInitialPlayerResponse\\s*=\\s*(\\{.*?\\});</script>", Pattern.DOTALL).matcher(html)
                         if (matcher.find()) {
                             val jsonStr = matcher.group(1) ?: return@use
@@ -770,6 +868,56 @@ object OnlineStreamResolver {
 
         jobs.forEach { it.join() }
         watchJob.join()
+
+        // If regional gl="EG" returned zero stream candidates, quickly retry top 3 direct clients with gl="US"
+        if (collected.isEmpty()) {
+            val usJobs = profiles.take(3).map { profile ->
+                launch(Dispatchers.IO) {
+                    withTimeoutOrNull(4800L) {
+                        try {
+                            val clientObj = JSONObject().apply {
+                                put("clientName", profile.name)
+                                put("clientVersion", profile.version)
+                                put("hl", "en")
+                                put("gl", "US")
+                                profile.extraContext.forEach { (k, v) -> put(k, v) }
+                            }
+                            val payload = JSONObject().apply {
+                                put("videoId", videoId)
+                                put("contentCheckOk", true)
+                                put("racyCheckOk", true)
+                                put("context", JSONObject().put("client", clientObj))
+                            }
+                            val req = Request.Builder()
+                                .url("https://www.youtube.com/youtubei/v1/player?prettyPrint=false")
+                                .post(payload.toString().toRequestBody(JSON_MEDIA_TYPE))
+                                .header("User-Agent", profile.userAgent)
+                                .header("Content-Type", "application/json")
+                                .header("X-YouTube-Client-Name", profile.clientNameId)
+                                .header("X-YouTube-Client-Version", profile.version)
+                                .header("Origin", "https://www.youtube.com")
+                                .build()
+                            val streamHeaders = mapOf("User-Agent" to profile.userAgent)
+                            fastProbeClient.newCall(req).execute().use { resp ->
+                                if (!resp.isSuccessful) return@use
+                                val body = resp.body?.string() ?: return@use
+                                val json = JSONObject(body)
+                                captureVideoDetails(json)
+                                val extracted = extractCandidatesFromPlayerJson(
+                                    json = json,
+                                    streamHeaders = streamHeaders,
+                                    label = "YouTube ${profile.name} US"
+                                )
+                                extracted.forEachIndexed { idx, cand ->
+                                    collected.add((100 + profile.priority * 10 + idx) to cand)
+                                }
+                            }
+                        } catch (_: Exception) {}
+                    }
+                }
+            }
+            usJobs.forEach { it.join() }
+        }
 
         val seenUrls = hashSetOf<String>()
         val ordered = collected.sortedBy { it.first }
@@ -797,8 +945,8 @@ object OnlineStreamResolver {
 
         var bestMp4Url: String? = null
         var bestMp4Bitrate = 0L
-        var fallbackAudioUrl: String? = null
-        var fallbackBitrate = 0L
+        var bestOpusOrOtherUrl: String? = null
+        var bestOpusOrOtherBitrate = 0L
 
         val adaptive = streamingData.optJSONArray("adaptiveFormats")
         if (adaptive != null) {
@@ -815,12 +963,24 @@ object OnlineStreamResolver {
                         bestMp4Url = url
                     }
                 } else if (mime.startsWith("audio/", ignoreCase = true)) {
-                    if (bitrate >= fallbackBitrate) {
-                        fallbackBitrate = bitrate
-                        fallbackAudioUrl = url
+                    if (bitrate >= bestOpusOrOtherBitrate) {
+                        bestOpusOrOtherBitrate = bitrate
+                        bestOpusOrOtherUrl = url
                     }
                 }
             }
+        }
+
+        // Prefer highest-bitrate clean AAC (M4A) or Opus stream (favour AAC within 15kbps for seekable hardware compatibility)
+        val orderedAdaptive = when {
+            bestMp4Url != null && bestOpusOrOtherUrl != null -> {
+                if (bestOpusOrOtherBitrate > bestMp4Bitrate + 15_000L && bestOpusOrOtherBitrate >= 128_000L) {
+                    listOf(bestOpusOrOtherUrl, bestMp4Url)
+                } else {
+                    listOf(bestMp4Url, bestOpusOrOtherUrl)
+                }
+            }
+            else -> listOfNotNull(bestMp4Url, bestOpusOrOtherUrl)
         }
 
         // ALWAYS extract progressive MP4 (itag=18) even if adaptive audio/mp4 is present;
@@ -841,28 +1001,21 @@ object OnlineStreamResolver {
 
         val hlsUrl = streamingData.optString("hlsManifestUrl", "").takeIf { it.isNotBlank() }
 
-        return listOfNotNull(bestMp4Url, fallbackAudioUrl, hlsUrl, progressiveMp4Url).map { u ->
+        return (orderedAdaptive + listOfNotNull(hlsUrl, progressiveMp4Url)).distinct().map { u ->
             InnerTubeCandidate(url = u, headers = streamHeaders, label = label)
         }
     }
 
     private suspend fun resolvePipedAndInvidiousParallel(videoId: String): List<InnerTubeCandidate> = coroutineScope {
         val pipedInstances = listOf(
-            "https://pipedapi.kavin.rocks",
             "https://api.piped.private.coffee",
-            "https://pipedapi.adminforge.de",
-            "https://pipedapi.r4fo.com",
             "https://pipedapi.ducks.party",
-            "https://pipedapi.ngn.tf",
             "https://pipedapi.leptons.xyz"
         )
         val invidiousInstances = listOf(
             "https://inv.nadeko.net",
             "https://invidious.nerdvpn.de",
-            "https://yewtu.be",
-            "https://invidious.privacyredirect.com",
-            "https://invidious.fdn.fr",
-            "https://iv.ggtyler.dev"
+            "https://yewtu.be"
         )
 
         val collected = java.util.Collections.synchronizedList(mutableListOf<InnerTubeCandidate>())
@@ -1074,7 +1227,7 @@ object OnlineStreamResolver {
 
         cobaltInstances.forEach { cobaltBase ->
             producerJobs += launch(Dispatchers.IO) {
-                withTimeoutOrNull(8_500L) {
+                withTimeoutOrNull(4_500L) {
                     val resolvedUrl = queryCobaltInstance(cobaltBase, watchUrl)
                     if (!resolvedUrl.isNullOrBlank()) {
                         candidateChannel.trySend(
@@ -1091,7 +1244,7 @@ object OnlineStreamResolver {
 
         ajaxEndpoints.forEach { (endpoint, referer) ->
             producerJobs += launch(Dispatchers.IO) {
-                withTimeoutOrNull(22_000L) {
+                withTimeoutOrNull(7_500L) {
                     val resolved = pollConverterEndpoint(endpoint, referer)
                     if (!resolved.isNullOrBlank()) {
                         candidateChannel.trySend(

@@ -23,6 +23,7 @@ class TunifyMessagingService : FirebaseMessagingService() {
         super.onMessageReceived(message)
         val data = message.data
         val notif = message.notification
+        if (!isBroadcastPayloadActive(data)) return
 
         val type = data["type"]?.trim().orEmpty()
         val versionTag = data["version"]?.trim() ?: data["versionTag"]?.trim().orEmpty()
@@ -31,12 +32,8 @@ class TunifyMessagingService : FirebaseMessagingService() {
             if (type.equals("update", ignoreCase = true)) "update" else "important"
         }
 
-        val title = notif?.title?.takeIf { it.isNotBlank() }
-            ?: data["title"]?.takeIf { it.isNotBlank() }
-            ?: "Tunify"
-        val body = notif?.body?.takeIf { it.isNotBlank() }
-            ?: data["body"]?.takeIf { it.isNotBlank() }
-            ?: ""
+        val title = extractBroadcastTitle(notif?.title, data)
+        val body = extractBroadcastBody(notif?.body, data)
 
         if (body.isBlank() && title == "Tunify") return
 
@@ -79,6 +76,31 @@ class TunifyMessagingService : FirebaseMessagingService() {
 
     companion object {
         private const val TAG = "TunifyMessagingService"
+
+        internal fun isBroadcastPayloadActive(data: Map<String, String>): Boolean {
+            val rawActive = data["active"]?.trim() ?: return true
+            return !rawActive.equals("false", ignoreCase = true) && rawActive != "0"
+        }
+
+        internal fun extractBroadcastTitle(notifTitle: String?, data: Map<String, String>): String {
+            return listOf(
+                notifTitle,
+                data["title"],
+                data["heading"],
+                data["subject"]
+            ).firstOrNull { !it.isNullOrBlank() }?.trim() ?: "Tunify"
+        }
+
+        internal fun extractBroadcastBody(notifBody: String?, data: Map<String, String>): String {
+            return listOf(
+                notifBody,
+                data["message"],
+                data["body"],
+                data["text"],
+                data["content"],
+                data["description"]
+            ).firstOrNull { !it.isNullOrBlank() }?.trim().orEmpty()
+        }
 
         fun subscribeToDefaultTopics() {
             try {

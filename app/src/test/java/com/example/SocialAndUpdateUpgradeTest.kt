@@ -1,12 +1,15 @@
 package com.example
 
 import android.content.Context
+import com.example.data.firebase.SharedPlaylistRepository
 import com.example.data.firebase.SocialAndBroadcastRepository
 import com.example.data.firebase.TunifyAdminConfig
 import com.example.model.AppReleaseInfo
+import com.example.model.BroadcastNotification
 import com.example.model.LocalPushAlert
 import com.example.model.ReleaseSource
 import com.example.service.NotificationInboxStore
+import com.example.service.TunifyMessagingService
 import com.example.service.TunifyNotificationHelper
 import com.example.update.AppUpdateManager
 import org.junit.Assert.assertEquals
@@ -69,13 +72,14 @@ class SocialAndUpdateUpgradeTest {
     }
 
     @Test
-    fun mergeReleaseSourcesCombinesFirestoreAndGitHubMetadata() {
+    fun mergeReleaseSourcesCombinesFirestoreAndGitHubMetadataAndRespectsInactiveFlag() {
         val fsRelease = AppReleaseInfo(
             latestVersion = "2.5.0",
             latestVersionCode = 5,
             changelogAr = "تحديث جديد مع ميزة الأصدقاء",
             apkDownloadUrl = "",
             storeUrl = "https://play.google.com/store/apps/details?id=com.example",
+            isActive = true,
             forceUpdate = true,
             source = ReleaseSource.FIRESTORE
         )
@@ -94,8 +98,13 @@ class SocialAndUpdateUpgradeTest {
         assertEquals(5, merged.latestVersionCode)
         assertEquals("تحديث جديد مع ميزة الأصدقاء", merged.changelogAr)
         assertTrue(merged.apkDownloadUrl.endsWith(".apk"))
+        assertEquals("", merged.storeUrl)
         assertTrue(merged.forceUpdate)
         assertEquals(ReleaseSource.COMBINED, merged.source)
+
+        // When Admin deactivates accidental release alert and no GitHub release exists, no update is surfaced
+        val deactivated = fsRelease.copy(isActive = false)
+        assertNull(AppUpdateManager.mergeReleaseSources(deactivated, null))
     }
 
     @Test
@@ -147,11 +156,61 @@ class SocialAndUpdateUpgradeTest {
             SocialAndBroadcastRepository.canonicalFriendshipId("uidA", "uidB")
         )
 
-        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("asenatjapan@gmail.com", hasAdminMarkerDoc = false))
-        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("  ASENATJAPAN@GMAIL.COM ", hasAdminMarkerDoc = false))
+        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("malekgamingyhflow123456789@gmail.com", hasAdminMarkerDoc = false))
+        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("  MalekGamingYhFlow123456789@GMAIL.COM ", hasAdminMarkerDoc = false))
+        assertFalse(TunifyAdminConfig.isAuthorizedAdmin("asenatjapan@gmail.com", hasAdminMarkerDoc = false))
         assertTrue(TunifyAdminConfig.isAuthorizedAdmin("other@gmail.com", hasAdminMarkerDoc = true))
-        assertFalse(TunifyAdminConfig.isAuthorizedAdmin("someone@gmail.com", hasAdminMarkerDoc = false))
-        assertFalse(TunifyAdminConfig.isAuthorizedAdmin(null, hasAdminMarkerDoc = false))
+        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("other@gmail.com", userRole = "admin"))
+        assertTrue(TunifyAdminConfig.isAuthorizedAdmin("other@gmail.com", userRole = "  ADMIN "))
+        assertFalse(TunifyAdminConfig.isAuthorizedAdmin("someone@gmail.com", uid = "random_uid", hasAdminMarkerDoc = false, userRole = "user"))
+        assertFalse(TunifyAdminConfig.isAuthorizedAdmin(null, uid = null, hasAdminMarkerDoc = false, userRole = null))
+    }
+
+    @Test
+    fun broadcastNotificationAndFcmPayloadResolveMessageWithSafeFallbacks() {
+        val primary = BroadcastNotification(
+            id = "b1",
+            title = "Update Available",
+            message = "Version 3.0 includes shared playlists!",
+            body = "Fallback body"
+        )
+        assertEquals("Version 3.0 includes shared playlists!", primary.resolvedBody())
+
+        val fallbackBody = BroadcastNotification(id = "b2", title = "Alert", body = "Body text")
+        assertEquals("Body text", fallbackBody.resolvedBody())
+
+        val fallbackText = BroadcastNotification(id = "b3", title = "Alert", text = "Text field")
+        assertEquals("Text field", fallbackText.resolvedBody())
+
+        val fallbackContent = BroadcastNotification(id = "b4", title = "Alert", content = "Content field")
+        assertEquals("Content field", fallbackContent.resolvedBody())
+
+        val fallbackDesc = BroadcastNotification(id = "b5", title = "Alert", description = "Description field")
+        assertEquals("Description field", fallbackDesc.resolvedBody())
+
+        assertEquals(
+            "Full broadcast message",
+            TunifyMessagingService.extractBroadcastBody(null, mapOf("message" to "Full broadcast message", "body" to "Other"))
+        )
+        assertEquals(
+            "Fallback content",
+            TunifyMessagingService.extractBroadcastBody(null, mapOf("content" to "Fallback content"))
+        )
+        assertEquals("Tunify Alert", TunifyMessagingService.extractBroadcastTitle(null, mapOf("title" to "Tunify Alert")))
+        assertTrue(TunifyMessagingService.isBroadcastPayloadActive(mapOf("active" to "true")))
+        assertFalse(TunifyMessagingService.isBroadcastPayloadActive(mapOf("active" to "false")))
+    }
+
+    @Test
+    fun sharedPlaylistCodeHelpersNormalizeAndGenerateValidShortCodes() {
+        val generated = SharedPlaylistRepository.generateShortPlaylistCode("abc987seed")
+        assertTrue(generated.startsWith("TUNIFY-"))
+        assertEquals(11, generated.length)
+
+        assertEquals("TUNIFY-ABCD", SharedPlaylistRepository.normalizePlaylistCode("  tunify-abcd "))
+        assertEquals("TUNIFY-77KQ", SharedPlaylistRepository.normalizePlaylistCode("77kq"))
+        assertEquals("TUNIFY-92LM", SharedPlaylistRepository.normalizePlaylistCode("TUN-92LM"))
+        assertEquals("", SharedPlaylistRepository.normalizePlaylistCode("   "))
     }
 
     @Test

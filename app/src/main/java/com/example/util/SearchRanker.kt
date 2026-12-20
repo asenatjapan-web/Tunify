@@ -196,6 +196,9 @@ object SearchRanker {
                 }
             }
             true
+        }.sortedByDescending { cand ->
+            val tightDurationBonus = if (expectedSec > 0L && cand.durationSeconds > 0L && abs(cand.durationSeconds - expectedSec) <= 6L) 1 else 0
+            tightDurationBonus
         }
 
         return verified.firstOrNull() ?: ranked.firstOrNull { cand ->
@@ -230,6 +233,8 @@ object SearchRanker {
             val variantAllowed = userWantsVariant || !hasUnrequestedVariant(cand.rawTitle, cand.rawChannel, fullQuery)
             val durationOk = expectedSec <= 0L || cand.durationSeconds <= 0L || abs(cand.durationSeconds - expectedSec) <= 25L
             variantAllowed && durationOk
+        }.sortedByDescending { cand ->
+            if (expectedSec > 0L && cand.durationSeconds > 0L && abs(cand.durationSeconds - expectedSec) <= 6L) 1 else 0
         }.take(limit)
     }
 

@@ -45,6 +45,7 @@ import com.example.service.AudioScannerService
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -98,10 +99,55 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private val _playerState = MutableStateFlow(PlayerState())
     val playerState: StateFlow<PlayerState> = _playerState.asStateFlow()
+    private val _playbackPositionMs = MutableStateFlow(0L)
+    val playbackPositionMs: StateFlow<Long> = _playbackPositionMs.asStateFlow()
     private var onlineStreamJob: Job? = null
     private val onlineStreamRequestId = java.util.concurrent.atomic.AtomicLong(0L)
     @Volatile
     private var isResolvingOnlineStream: Boolean = false
+
+    // Artist Spotlight for Now Playing "About the Artist" card
+    private val _currentArtistSpotlight = MutableStateFlow<YouTubeSearchEngine.ArtistSpotlightInfo?>(null)
+    val currentArtistSpotlight: StateFlow<YouTubeSearchEngine.ArtistSpotlightInfo?> = _currentArtistSpotlight.asStateFlow()
+    private var artistSpotlightJob: Job? = null
+    private var lastSpotlightArtistKey: String? = null
+
+    // Full Spotify-style Artist Profile state
+    data class ArtistProfileUiState(
+        val artistName: String = "",
+        val avatarUrl: String = "",
+        val isVerified: Boolean = false,
+        val subscriberCountText: String? = null,
+        val bioSnippet: String? = null,
+        val isLoading: Boolean = true,
+        val popularTracks: List<YouTubeSearchResult> = emptyList(),
+        val latestReleases: List<YouTubeSearchResult> = emptyList(),
+        val latestSingle: YouTubeSearchResult? = null,
+        val localSongs: List<Song> = emptyList()
+    )
+
+    private val _artistProfileState = MutableStateFlow<ArtistProfileUiState?>(null)
+    val artistProfileState: StateFlow<ArtistProfileUiState?> = _artistProfileState.asStateFlow()
+    private var artistProfileJob: Job? = null
+
+    // Sleep Timer State
+    private val _sleepTimerRemainingMs = MutableStateFlow<Long?>(null)
+    val sleepTimerRemainingMs: StateFlow<Long?> = _sleepTimerRemainingMs.asStateFlow()
+    private val _sleepTimerEndOfTrack = MutableStateFlow(false)
+    val sleepTimerEndOfTrack: StateFlow<Boolean> = _sleepTimerEndOfTrack.asStateFlow()
+    private var sleepTimerJob: Job? = null
+
+    // Blurred Album Art Lyrics Backdrop preference
+    private val settingsPrefs = context.getSharedPreferences("tunify_settings", Context.MODE_PRIVATE)
+    private val _blurredLyricsBackdrop = MutableStateFlow(
+        settingsPrefs.getBoolean("blurred_lyrics_backdrop", false)
+    )
+    val blurredLyricsBackdrop: StateFlow<Boolean> = _blurredLyricsBackdrop.asStateFlow()
+
+    fun setBlurredLyricsBackdrop(enabled: Boolean) {
+        _blurredLyricsBackdrop.value = enabled
+        settingsPrefs.edit().putBoolean("blurred_lyrics_backdrop", enabled).apply()
+    }
 
     private val _analyzedMedia = MutableStateFlow<AnalyzedMedia?>(null)
     val analyzedMedia: StateFlow<AnalyzedMedia?> = _analyzedMedia.asStateFlow()
@@ -127,6 +173,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     // Spotify Playlist Importer & Controlled Batch Download Queue State
     private val _spotifyImportState = MutableStateFlow(com.example.model.SpotifyPlaylistImportState())
     val spotifyImportState: StateFlow<com.example.model.SpotifyPlaylistImportState> = _spotifyImportState.asStateFlow()
+    private val _spotifyTrackProgress = MutableStateFlow<Map<String, Float>>(emptyMap())
+    val spotifyTrackProgress: StateFlow<Map<String, Float>> = _spotifyTrackProgress.asStateFlow()
     private var spotifyFetchJob: Job? = null
     private var spotifyBatchJob: Job? = null
     private var spotifyFixSearchJob: Job? = null
@@ -169,21 +217,27 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     val appLanguage: StateFlow<com.example.util.AppLanguage> = _appLanguage.asStateFlow()
 
     private val socialRepo = com.example.data.firebase.SocialAndBroadcastRepository(context)
+    private val sharedPlaylistRepo = com.example.data.firebase.SharedPlaylistRepository(context)
     private val inboxStore = com.example.service.NotificationInboxStore(context)
     private val socialCoordinator = SocialAndUpdateCoordinator(
         context = context,
         scope = viewModelScope,
         socialRepo = socialRepo,
+        sharedPlaylistRepo = sharedPlaylistRepo,
         inboxStore = inboxStore,
         languageFlow = _appLanguage
     )
 
     val updateState: StateFlow<com.example.model.AppUpdateCheckState> = socialCoordinator.updateState
     val broadcasts: StateFlow<List<com.example.model.BroadcastNotification>> = socialCoordinator.broadcasts
+    val bannerBroadcast: StateFlow<com.example.model.BroadcastNotification?> = socialCoordinator.bannerBroadcast
     val localPushAlerts: StateFlow<List<com.example.model.LocalPushAlert>> = socialCoordinator.localPushAlerts
     val readNotificationIds: StateFlow<Set<String>> = socialCoordinator.readNotificationIds
     val unreadNotificationCount: StateFlow<Int> = socialCoordinator.unreadNotificationCount
     val friendsState: StateFlow<com.example.model.FriendsState> = socialCoordinator.friendsState
+    val sharedPlaylists: StateFlow<List<com.example.model.SharedPlaylist>> = socialCoordinator.sharedPlaylists
+    val activeSharedPlaylist: StateFlow<com.example.model.SharedPlaylist?> = socialCoordinator.activeSharedPlaylist
+    val userProfileDetails: StateFlow<com.example.model.UserProfileDetailsState?> = socialCoordinator.userProfileDetails
     val isAdminUser: StateFlow<Boolean> = socialCoordinator.isAdminUser
     val adminActionMessage: StateFlow<String?> = socialCoordinator.adminActionMessage
     val isAdminBusy: StateFlow<Boolean> = socialCoordinator.isAdminBusy
@@ -289,15 +343,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     val downloadTasks: StateFlow<Map<String, DownloadTask>> = downloadManager.activeTasksFlow
 
-    // Audio Output Device Routing Manager
-    val audioRoutingManager = com.example.util.AudioRoutingManager(context)
+    // Audio Output Device Routing Manager (shared singleton across Service & ViewModel)
+    val audioRoutingManager = com.example.util.AudioRoutingManager.getInstance(context)
     val availableAudioDevices: StateFlow<List<com.example.model.AudioOutputDevice>> = audioRoutingManager.availableDevices
     val currentAudioDevice: StateFlow<com.example.model.AudioOutputDevice> = audioRoutingManager.currentDevice
 
+    private val routingDeviceListener: (android.media.AudioDeviceInfo?) -> Unit = { deviceInfo ->
+        audioPlayerEngine.setPreferredAudioDevice(deviceInfo)
+    }
+
     fun selectAudioOutputDevice(device: com.example.model.AudioOutputDevice) {
         audioRoutingManager.selectAudioDevice(device)
-        mediaService?.selectAudioOutputDevice(device)
-        audioPlayerEngine.setPreferredAudioDevice(audioRoutingManager.getAudioDeviceInfoFor(device))
+        val info = audioRoutingManager.selectedDeviceInfo.value
+        mediaService?.syncPreferredAudioDevice(info)
+        audioPlayerEngine.setPreferredAudioDevice(info)
     }
 
     fun openSystemBluetoothSettings() {
@@ -323,20 +382,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             // CRITICAL FIX 5: Ensure fallback AudioPlayerEngine is stopped immediately so two songs NEVER play together
             audioPlayerEngine.stop()
 
-            // Sync currently selected audio device to connected media service
-            mediaService?.selectAudioOutputDevice(currentAudioDevice.value)
+            // Sync preferred device (null by default -> automatic USAGE_MEDIA BT/Wired routing)
+            mediaService?.syncPreferredAudioDevice(audioRoutingManager.selectedDeviceInfo.value)
+            mediaService?.setStopAfterCurrentTrack(_sleepTimerEndOfTrack.value)
 
             mediaService?.let { svc ->
-                // Note: MediaPlaybackService handles auto-next cleanly via handleAutoNext(),
-                // so onSongFinished is omitted to prevent double-skipping tracks.
                 svc.setPlaybackCallbacks(
                     onSongStarted = { song ->
+                        refreshArtistSpotlightFor(song.artist)
                         viewModelScope.launch(Dispatchers.IO) {
                             repository.recordPlayback(song.id)
                             refreshStorageStats()
                         }
                     },
-                    onSongFinished = null
+                    onSongFinished = {
+                        if (_sleepTimerEndOfTrack.value) {
+                            _sleepTimerEndOfTrack.value = false
+                            _sleepTimerRemainingMs.value = null
+                        }
+                    }
                 )
 
                 // Cancel any previous collector on reconnect to prevent duplicate collectors
@@ -346,10 +410,20 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                         // Never let stale playback ticks from the previous track overwrite
                         // the immediate loading/buffering UI of a newly selected online track.
                         if (isResolvingOnlineStream) return@collect
-                        val previousSongId = _playerState.value.currentSong?.id
-                        _playerState.value = svcState
-                        if (svcState.currentSong != null && svcState.currentSong.id != previousSongId) {
-                            loadLyricsForSong(svcState.currentSong)
+                        _playbackPositionMs.value = svcState.currentPositionMs
+                        val normalizedState = if (svcState.currentPositionMs != 0L) {
+                            svcState.copy(currentPositionMs = 0L)
+                        } else {
+                            svcState
+                        }
+                        val prevState = _playerState.value
+                        if (normalizedState != prevState) {
+                            val previousSongId = prevState.currentSong?.id
+                            _playerState.value = normalizedState
+                            if (normalizedState.currentSong != null && normalizedState.currentSong.id != previousSongId) {
+                                loadLyricsForSong(normalizedState.currentSong)
+                                refreshArtistSpotlightFor(normalizedState.currentSong.artist)
+                            }
                         }
                     }
                 }
@@ -369,12 +443,16 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         scope = viewModelScope,
         onStateUpdated = { isPlaying, positionMs, durationMs ->
             if (mediaService == null) {
-                _playerState.update { current ->
-                    current.copy(
-                        isPlaying = isPlaying,
-                        currentPositionMs = positionMs,
-                        durationMs = if (durationMs > 0L) durationMs else current.durationMs
-                    )
+                _playbackPositionMs.value = positionMs
+                val current = _playerState.value
+                val nextDuration = if (durationMs > 0L) durationMs else current.durationMs
+                if (current.isPlaying != isPlaying || current.durationMs != nextDuration) {
+                    _playerState.update { c ->
+                        c.copy(
+                            isPlaying = isPlaying,
+                            durationMs = if (durationMs > 0L) durationMs else c.durationMs
+                        )
+                    }
                 }
             }
         },
@@ -391,6 +469,29 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     )
 
     init {
+        audioRoutingManager.addRouteChangedListener(routingDeviceListener)
+        audioPlayerEngine.setPreferredAudioDevice(audioRoutingManager.selectedDeviceInfo.value)
+        try {
+            val fxPrefs = context.getSharedPreferences("tunify_audio_fx_prefs", Context.MODE_PRIVATE)
+            val initMode = runCatching {
+                com.example.model.AudioFxMode.valueOf(
+                    fxPrefs.getString("fx_mode", com.example.model.AudioFxMode.NORMAL.name)
+                        ?: com.example.model.AudioFxMode.NORMAL.name
+                )
+            }.getOrDefault(com.example.model.AudioFxMode.NORMAL)
+            val initReverb = fxPrefs.getFloat("reverb_intensity", 0.30f).coerceIn(0f, 1f)
+            val initCrossfade = fxPrefs.getInt("crossfade_seconds", 3).coerceIn(0, 8)
+            val initBass = fxPrefs.getBoolean("bass_clarity_boost", false)
+            _playerState.update {
+                it.copy(
+                    fxMode = initMode,
+                    reverbIntensity = initReverb,
+                    crossfadeSeconds = initCrossfade,
+                    bassClarityBoost = initBass
+                )
+            }
+            audioPlayerEngine.setAudioFx(initMode, initReverb, initBass)
+        } catch (_: Exception) {}
         try {
             val serviceIntent = Intent(context, MediaPlaybackService::class.java)
             context.bindService(serviceIntent, mediaServiceConnection, Context.BIND_AUTO_CREATE)
@@ -431,6 +532,25 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             _playerState.collect { st ->
                 if (!isResolvingOnlineStream) {
                     socialCoordinator.onPlaybackChanged(st.currentSong, st.isPlaying)
+                }
+            }
+        }
+
+        // Sync public listening summary stats & followed artists safely to user_directory/{uid}
+        viewModelScope.launch {
+            kotlinx.coroutines.flow.combine(
+                statsSnapshot,
+                followedArtists,
+                friendsState
+            ) { stats, artists, fState ->
+                Triple(stats, artists, fState.friends.size)
+            }.collect { (stats, artists, friendsCount) ->
+                if (_userProfile.value.isSignedIn) {
+                    socialCoordinator.syncPublicProfileStats(
+                        stats = stats,
+                        friendsCount = friendsCount,
+                        followedArtists = artists
+                    )
                 }
             }
         }
@@ -684,6 +804,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             audioPlayerEngine.stop()
             com.example.widget.TunifyMusicWidgetProvider.clearWidget(context)
 
+            _playbackPositionMs.value = 0L
             _playerState.value = PlayerState(
                 fxMode = _playerState.value.fxMode,
                 reverbIntensity = _playerState.value.reverbIntensity,
@@ -947,6 +1068,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 "جارِ تجهيز الأغنية الأصلية..."
             }
 
+            _playbackPositionMs.value = 0L
             _playerState.update {
                 it.copy(
                     currentSong = song,
@@ -1060,6 +1182,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     private fun playDirectSong(song: Song, queueToUse: List<Song>) {
         val targetIndex = queueToUse.indexOfFirst { it.id == song.id }.let { if (it >= 0) it else 0 }
+        _playbackPositionMs.value = 0L
         _playerState.update {
             it.copy(
                 currentSong = song,
@@ -1070,8 +1193,9 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             )
         }
 
-        // Fetch synchronized lyrics automatically for the newly playing song
+        // Fetch synchronized lyrics & artist spotlight automatically for the newly playing song
         loadLyricsForSong(song)
+        refreshArtistSpotlightFor(song.artist)
 
         val svc = mediaService
         if (svc != null) {
@@ -1094,19 +1218,28 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
-    // ==================== ONE-CLICK AUDIO FX & CROSSFADE CONTROLS ====================
+    // ==================== ONE-CLICK AUDIO FX, SLEEP TIMER & ARTIST SPOTLIGHT ====================
 
     fun setAudioFxMode(mode: com.example.model.AudioFxMode) {
+        val st = _playerState.value
         _playerState.update { it.copy(fxMode = mode, errorMessage = null) }
         mediaService?.setAudioFxMode(mode)
-        audioPlayerEngine.setAudioFx(mode, _playerState.value.reverbIntensity)
+        audioPlayerEngine.setAudioFx(mode, st.reverbIntensity, st.bassClarityBoost)
     }
 
     fun setReverbIntensity(intensity: Float) {
         val clamped = intensity.coerceIn(0f, 1f)
+        val st = _playerState.value
         _playerState.update { it.copy(reverbIntensity = clamped) }
         mediaService?.setReverbIntensity(clamped)
-        audioPlayerEngine.setAudioFx(_playerState.value.fxMode, clamped)
+        audioPlayerEngine.setAudioFx(st.fxMode, clamped, st.bassClarityBoost)
+    }
+
+    fun setBassClarityBoost(enabled: Boolean) {
+        val st = _playerState.value
+        _playerState.update { it.copy(bassClarityBoost = enabled) }
+        mediaService?.setBassClarityBoost(enabled)
+        audioPlayerEngine.setAudioFx(st.fxMode, st.reverbIntensity, enabled)
     }
 
     fun setCrossfadeSeconds(seconds: Int) {
@@ -1122,6 +1255,236 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             com.example.model.AudioFxMode.NIGHTCORE -> com.example.model.AudioFxMode.NORMAL
         }
         setAudioFxMode(next)
+    }
+
+    fun setSleepTimerMinutes(minutes: Int) {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerEndOfTrack.value = false
+        mediaService?.setStopAfterCurrentTrack(false)
+        if (minutes <= 0) {
+            _sleepTimerRemainingMs.value = null
+            return
+        }
+        val totalMs = minutes * 60_000L
+        _sleepTimerRemainingMs.value = totalMs
+        sleepTimerJob = viewModelScope.launch {
+            var remaining = totalMs
+            while (remaining > 0L) {
+                kotlinx.coroutines.delay(1000L)
+                remaining = (remaining - 1000L).coerceAtLeast(0L)
+                _sleepTimerRemainingMs.value = remaining
+            }
+            mediaService?.pause()
+            audioPlayerEngine.pause()
+            _sleepTimerRemainingMs.value = null
+        }
+    }
+
+    fun setSleepTimerEndOfTrack() {
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        _sleepTimerRemainingMs.value = null
+        _sleepTimerEndOfTrack.value = true
+        mediaService?.setStopAfterCurrentTrack(true)
+    }
+
+    private fun refreshArtistSpotlightFor(rawArtist: String) {
+        val normalizedKey = com.example.util.ArtistNormalizer.normalizeKey(rawArtist)
+        if (normalizedKey.isBlank() || com.example.util.ArtistNormalizer.isUnknownArtist(rawArtist)) {
+            lastSpotlightArtistKey = null
+            _currentArtistSpotlight.value = null
+            return
+        }
+        if (normalizedKey == lastSpotlightArtistKey && _currentArtistSpotlight.value != null) {
+            return
+        }
+        lastSpotlightArtistKey = normalizedKey
+        _currentArtistSpotlight.value = null
+        artistSpotlightJob?.cancel()
+        artistSpotlightJob = viewModelScope.launch(Dispatchers.IO) {
+            val info = runCatching { youTubeSearchEngine.fetchArtistSpotlight(rawArtist) }.getOrNull()
+            if (lastSpotlightArtistKey == normalizedKey) {
+                _currentArtistSpotlight.value = info
+            }
+        }
+    }
+
+    // ==================== SPOTIFY-STYLE FULL ARTIST PROFILE ====================
+
+    fun openArtistProfile(artistName: String, initialAvatarUrl: String = "") {
+        val cleanName = artistName.trim()
+        if (cleanName.isBlank() || com.example.util.ArtistNormalizer.isUnknownArtist(cleanName)) return
+        val normalizedKey = com.example.util.ArtistNormalizer.canonicalArtistId(cleanName)
+
+        val localFollowed = followedArtists.value.firstOrNull {
+            com.example.util.ArtistNormalizer.isSameArtist(it.artistName, cleanName)
+        }
+        val localSongs = allSongs.value.filter {
+            com.example.util.ArtistNormalizer.isSameArtist(it.artist, cleanName)
+        }
+        val resolvedInitialAvatar = initialAvatarUrl.takeIf { it.isNotBlank() }
+            ?: localFollowed?.avatarUrl?.takeIf { it.isNotBlank() }
+            ?: com.example.util.ArtistImageResolver.getInitialArtistPhoto(cleanName)
+
+        _artistProfileState.value = ArtistProfileUiState(
+            artistName = cleanName,
+            avatarUrl = resolvedInitialAvatar,
+            isVerified = true,
+            isLoading = true,
+            localSongs = localSongs
+        )
+
+        artistProfileJob?.cancel()
+        artistProfileJob = viewModelScope.launch(Dispatchers.IO) {
+            val profileData = runCatching { youTubeSearchEngine.fetchArtistProfile(cleanName) }
+                .getOrNull()
+            val resolvedPhoto = profileData?.spotlight?.avatarUrl?.takeIf { it.isNotBlank() }
+                ?: com.example.util.ArtistImageResolver.resolveRealArtistPhoto(
+                    context = context,
+                    artistName = cleanName,
+                    fallbackUrl = resolvedInitialAvatar
+                )
+
+            if (resolvedPhoto.isNotBlank()) {
+                updateArtistPhoto(cleanName, resolvedPhoto)
+            }
+
+            _artistProfileState.update { current ->
+                if (current == null ||
+                    com.example.util.ArtistNormalizer.canonicalArtistId(current.artistName) != normalizedKey
+                ) {
+                    current
+                } else {
+                    current.copy(
+                        artistName = profileData?.artistName?.ifBlank { current.artistName } ?: current.artistName,
+                        avatarUrl = resolvedPhoto.ifBlank { current.avatarUrl },
+                        isVerified = profileData?.spotlight?.isVerified ?: current.isVerified,
+                        subscriberCountText = profileData?.spotlight?.subscriberCountText,
+                        bioSnippet = profileData?.spotlight?.descriptionSnippet,
+                        popularTracks = profileData?.popularTracks.orEmpty(),
+                        latestReleases = profileData?.latestReleases.orEmpty(),
+                        latestSingle = profileData?.latestSingle,
+                        isLoading = false
+                    )
+                }
+            }
+        }
+    }
+
+    fun closeArtistProfile() {
+        artistProfileJob?.cancel()
+        artistProfileJob = null
+        _artistProfileState.value = null
+    }
+
+    fun playArtistQueue(
+        tracks: List<YouTubeSearchResult>,
+        localSongs: List<Song>,
+        artistName: String,
+        startIndex: Int = 0,
+        shuffle: Boolean = false
+    ) {
+        if (tracks.isNotEmpty()) {
+            val baseQueue = tracks.mapIndexed { idx, res ->
+                val durMs = parseDurationStringToMs(res.duration)
+                val stableId = -kotlin.math.abs((res.url.hashCode() * 31) + idx).toLong().coerceAtLeast(1L)
+                Song(
+                    id = stableId,
+                    localUri = res.url,
+                    title = res.title.trim().ifBlank { "Tunify Track" },
+                    artist = res.artist.trim().ifBlank { artistName },
+                    album = artistName,
+                    durationMs = durMs,
+                    coverUri = res.thumbnailUrl,
+                    artworkUrl = res.thumbnailUrl,
+                    isDownloaded = false,
+                    sourceUrl = res.url,
+                    isFavorite = false,
+                    addedDate = System.currentTimeMillis()
+                )
+            }
+            val finalQueue = if (shuffle) {
+                val chosen = baseQueue.getOrNull(startIndex)
+                val rest = baseQueue.filterIndexed { i, _ -> i != startIndex }.shuffled()
+                if (chosen != null) listOf(chosen) + rest else baseQueue.shuffled()
+            } else {
+                baseQueue
+            }
+            val targetSong = if (shuffle) finalQueue.first() else finalQueue.getOrElse(startIndex) { finalQueue.first() }
+            if (shuffle && !_playerState.value.isShuffle) {
+                toggleShuffle()
+            }
+            playSong(targetSong, finalQueue)
+            return
+        }
+
+        if (localSongs.isNotEmpty()) {
+            val finalQueue = if (shuffle) localSongs.shuffled() else localSongs
+            val targetSong = if (shuffle) finalQueue.first() else finalQueue.getOrElse(startIndex) { finalQueue.first() }
+            if (shuffle && !_playerState.value.isShuffle) {
+                toggleShuffle()
+            }
+            playSong(targetSong, finalQueue)
+        }
+    }
+
+    fun createPlaylistSongPlaceholder(track: YouTubeSearchResult, artistFallback: String): Song {
+        val existing = allSongs.value.firstOrNull {
+            (!it.sourceUrl.isNullOrBlank() && it.sourceUrl == track.url) ||
+                (AudioDownloadManager.isSameTitle(it.title, track.title) &&
+                    com.example.util.ArtistNormalizer.isSameArtist(it.artist, track.artist.ifBlank { artistFallback }))
+        }
+        if (existing != null) return existing
+        return Song(
+            id = 0L,
+            localUri = track.url,
+            title = track.title.trim().ifBlank { "Tunify Track" },
+            artist = track.artist.trim().ifBlank { artistFallback },
+            album = artistFallback,
+            durationMs = parseDurationStringToMs(track.duration),
+            coverUri = track.thumbnailUrl,
+            artworkUrl = track.thumbnailUrl,
+            isDownloaded = false,
+            sourceUrl = track.url,
+            addedDate = System.currentTimeMillis()
+        )
+    }
+
+    fun addTrackToPlaylist(playlistId: Long, track: YouTubeSearchResult, artistFallback: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val song = findOrInsertSongForTrack(track, artistFallback)
+            repository.addSongToPlaylist(playlistId, song.id)
+        }
+    }
+
+    fun toggleFavoriteForSearchResult(track: YouTubeSearchResult, artistFallback: String) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val song = findOrInsertSongForTrack(track, artistFallback)
+            repository.toggleFavorite(song.id, song.isFavorite)
+        }
+    }
+
+    private suspend fun findOrInsertSongForTrack(track: YouTubeSearchResult, artistFallback: String): Song {
+        val byUrl = repository.findExistingSong(sourceUrl = track.url)
+        if (byUrl != null) return byUrl
+        val cleanArtist = track.artist.trim().ifBlank { artistFallback }
+        val byMeta = repository.findExistingSong(title = track.title.trim(), artist = cleanArtist)
+        if (byMeta != null) return byMeta
+        val draft = Song(
+            localUri = track.url,
+            title = track.title.trim().ifBlank { "Tunify Track" },
+            artist = cleanArtist,
+            album = artistFallback,
+            durationMs = parseDurationStringToMs(track.duration),
+            coverUri = track.thumbnailUrl,
+            artworkUrl = track.thumbnailUrl,
+            isDownloaded = false,
+            sourceUrl = track.url,
+            addedDate = System.currentTimeMillis()
+        )
+        val insertedId = repository.insertSong(draft)
+        return draft.copy(id = insertedId)
     }
 
     // ==================== AI VIBE SEARCH & LYRIC CARD AI SUGGEST ====================
@@ -1237,7 +1600,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             audioPlayerEngine.pause()
         } else {
             // If the song was finished or stopped at the end, replay it cleanly from start
-            if (current.currentPositionMs >= current.durationMs && current.durationMs > 0L) {
+            if (_playbackPositionMs.value >= current.durationMs && current.durationMs > 0L) {
                 playSong(current.currentSong, current.queue)
             } else {
                 audioPlayerEngine.resume()
@@ -1251,7 +1614,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             svc.seekTo(positionMs)
         } else {
             audioPlayerEngine.seekTo(positionMs)
-            _playerState.update { it.copy(currentPositionMs = positionMs) }
+            _playbackPositionMs.value = positionMs
         }
     }
 
@@ -1285,6 +1648,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             playSong(queue.first(), queue)
         } else {
             audioPlayerEngine.stop()
+            _playbackPositionMs.value = 0L
             _playerState.update { it.copy(isPlaying = false, currentPositionMs = 0L) }
         }
     }
@@ -1300,7 +1664,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val queue = state.queue
         if (queue.isEmpty()) return
 
-        if (state.currentPositionMs > 3000L) {
+        if (_playbackPositionMs.value > 3000L) {
             seekTo(0L)
             return
         }
@@ -1341,6 +1705,13 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     }
 
     private fun handleSongCompletion() {
+        if (_sleepTimerEndOfTrack.value) {
+            _sleepTimerEndOfTrack.value = false
+            _sleepTimerRemainingMs.value = null
+            audioPlayerEngine.pause()
+            _playerState.update { it.copy(isPlaying = false, currentPositionMs = 0L) }
+            return
+        }
         val svc = mediaService
         if (svc != null) {
             svc.next()
@@ -1550,6 +1921,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
 
         // Show immediate loading and buffering state for user
+        _playbackPositionMs.value = 0L
         _playerState.update {
             it.copy(
                 currentSong = placeholderSong,
@@ -1876,6 +2248,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     } else {
                         audioPlayerEngine.stop()
                     }
+                    _playbackPositionMs.value = 0L
                     _playerState.update {
                         it.copy(
                             currentSong = null,
@@ -2285,17 +2658,32 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         isSpotifyBatchPaused.value = false
 
         val isArabic = _appLanguage.value == com.example.util.AppLanguage.ARABIC
+        _spotifyTrackProgress.value = emptyMap()
         _spotifyImportState.update {
             it.copy(
                 inputUrl = cleanInput,
                 isFetchingPlaylist = true,
+                fetchedTrackCount = 0,
+                totalExpectedTracks = null,
                 fetchError = null,
                 statusBanner = null
             )
         }
 
         spotifyFetchJob = viewModelScope.launch(Dispatchers.IO) {
-            when (val result = com.example.download.SpotifyPlaylistParser.fetchPlaylist(cleanInput, isArabic)) {
+            val result = com.example.download.SpotifyPlaylistParser.fetchPlaylist(
+                rawInput = cleanInput,
+                isArabic = isArabic,
+                onProgress = { fetched, total ->
+                    _spotifyImportState.update {
+                        it.copy(
+                            fetchedTrackCount = fetched,
+                            totalExpectedTracks = total
+                        )
+                    }
+                }
+            )
+            when (result) {
                 is com.example.download.SpotifyPlaylistFetchResult.Success -> {
                     val pl = result.playlist
                     val items = pl.tracks.mapIndexed { idx, track ->
@@ -2312,6 +2700,8 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     _spotifyImportState.value = com.example.model.SpotifyPlaylistImportState(
                         inputUrl = cleanInput,
                         isFetchingPlaylist = false,
+                        fetchedTrackCount = items.size,
+                        totalExpectedTracks = items.size,
                         fetchError = null,
                         playlistId = pl.playlistId,
                         playlistTitle = pl.title,
@@ -2429,6 +2819,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         spotifyBatchJob?.cancel()
         spotifyBatchJob = null
         isSpotifyBatchPaused.value = false
+        _spotifyTrackProgress.value = emptyMap()
         val isArabic = _appLanguage.value == com.example.util.AppLanguage.ARABIC
         _spotifyImportState.update { state ->
             state.copy(
@@ -2457,7 +2848,11 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     fun retryFailedSpotifyTracks() {
         val state = _spotifyImportState.value
         val failedIds = state.tracks
-            .filter { it.isSelected && it.status == com.example.model.SpotifyTrackImportStatus.FAILED }
+            .filter {
+                it.isSelected &&
+                    (it.status == com.example.model.SpotifyTrackImportStatus.FAILED ||
+                        it.status == com.example.model.SpotifyTrackImportStatus.NEEDS_REVIEW)
+            }
             .map { it.id }
             .toSet()
         if (failedIds.isEmpty()) return
@@ -2488,18 +2883,12 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        _spotifyImportState.update { s ->
-            s.copy(
-                tracks = s.tracks.map { item ->
-                    if (item.id == trackId) {
-                        item.copy(
-                            isSelected = true,
-                            status = com.example.model.SpotifyTrackImportStatus.PENDING,
-                            progress = 0f,
-                            errorMessage = null
-                        )
-                    } else item
-                }
+        updateSpotifyTrackItem(trackId) { item ->
+            item.copy(
+                isSelected = true,
+                status = com.example.model.SpotifyTrackImportStatus.PENDING,
+                progress = 0f,
+                errorMessage = null
             )
         }
         if (spotifyBatchJob?.isActive != true) {
@@ -2514,6 +2903,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         spotifySingleFixJobs.values.forEach { it.cancel() }
         spotifySingleFixJobs.clear()
         isSpotifyBatchPaused.value = false
+        _spotifyTrackProgress.value = emptyMap()
         _spotifyImportState.value = com.example.model.SpotifyPlaylistImportState()
     }
 
@@ -2751,6 +3141,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     else -> 0L
                 }
 
+                var lastFixTickMs = 0L
                 val dlResult = downloadManager.downloadDirectUrl(
                     rawUrl = targetUrl,
                     format = "mp3",
@@ -2759,13 +3150,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     expectedDurationMs = expectedDurMs,
                     expectedCoverUri = candidate.thumbnailUrl.ifBlank { snapshot.coverUrl },
                     onProgress = { p, _, _ ->
-                        updateSpotifyTrackItem(trackId) { current ->
-                            if (current.status == com.example.model.SpotifyTrackImportStatus.DOWNLOADING) {
-                                current.copy(progress = p.coerceIn(0.1f, 0.99f))
-                            } else current
+                        val now = System.currentTimeMillis()
+                        if (now - lastFixTickMs >= 150L || p >= 0.99f) {
+                            lastFixTickMs = now
+                            updateSpotifyTrackProgress(trackId, p.coerceIn(0.1f, 0.99f))
                         }
                     }
                 )
+                clearSpotifyTrackProgress(trackId)
 
                 if (dlResult.isSuccess) {
                     val savedSong = dlResult.getOrThrow()
@@ -2891,16 +3283,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
                 val targetPlaylistId = ensureSpotifyImportPlaylistCreated(snapshot, isArabic)
 
-                // Strictly controlled concurrency: maximum 2 active tracks resolved/downloaded at a time
-                val queueLimiter = Semaphore(2)
+                // Strictly controlled 2-worker Channel queue: avoids spawning 1,500+ coroutines at once
                 val orderedIds = _spotifyImportState.value.tracks
                     .filter { it.id in itemIdsToRun }
                     .map { it.id }
 
+                val queueChannel = Channel<String>(orderedIds.size.coerceAtLeast(1))
+                for (itemId in orderedIds) {
+                    queueChannel.trySend(itemId)
+                }
+                queueChannel.close()
+
                 coroutineScope {
-                    for (itemId in orderedIds) {
+                    val workerCount = minOf(2, orderedIds.size.coerceAtLeast(1))
+                    repeat(workerCount) {
                         launch {
-                            queueLimiter.withPermit {
+                            for (itemId in queueChannel) {
                                 processSingleSpotifyTrack(
                                     itemId = itemId,
                                     playlistId = targetPlaylistId,
@@ -2912,6 +3310,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                     }
                 }
 
+                _spotifyTrackProgress.value = emptyMap()
                 val finalState = _spotifyImportState.value
                 if (finalState.runState != com.example.model.SpotifyBatchRunState.CANCELLED) {
                     val saved = finalState.savedCount
@@ -2975,7 +3374,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         val item = _spotifyImportState.value.tracks.firstOrNull { it.id == itemId } ?: return
         val cacheManager = com.example.cache.StreamAudioCacheManager.getInstance(context)
 
-        // 1. Check if this exact song is already downloaded & playable on device (including duration tolerance)
+        // 1. Check if this exact song is already downloaded & playable on device
         val existingLocal = findExistingPlayableLocalSongForSpotify(
             title = item.title,
             spotifyArtists = item.artist,
@@ -2984,6 +3383,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         )
         if (existingLocal != null) {
             repository.addSongToPlaylist(playlistId, existingLocal.id)
+            clearSpotifyTrackProgress(itemId)
             updateSpotifyTrackItem(itemId) {
                 it.copy(
                     status = com.example.model.SpotifyTrackImportStatus.SAVED,
@@ -2996,7 +3396,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             return
         }
 
-        // 2. Strict Original Matching via cleaned query + SpotifyTrackMatcher confidence gating
+        // 2. Match via extended queries + strict gating + clean fallback
         updateSpotifyTrackItem(itemId) {
             it.copy(
                 status = com.example.model.SpotifyTrackImportStatus.MATCHING,
@@ -3010,35 +3410,19 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             com.example.util.SearchRanker.toDisplayResult(it, MusicResultType.SONGS)
         }
 
-        if (matchResult.needsReview || matchResult.verifiedForAutoDownload.isEmpty()) {
-            updateSpotifyTrackItem(itemId) {
-                it.copy(
-                    status = com.example.model.SpotifyTrackImportStatus.NEEDS_REVIEW,
-                    progress = 0f,
-                    suggestedCandidates = pickerResults,
-                    errorMessage = if (isArabic) {
-                        "تطابق غير مؤكد — اضغط تعديل لاختيار النسخة الصحيحة"
-                    } else {
-                        "Match unclear — tap Fix Match to choose"
-                    }
-                )
-            }
-            return
-        }
-
         val verifiedCandidates = matchResult.verifiedForAutoDownload
         awaitSpotifyBatchUnpaused()
 
-        // 3. Locked videoId Download -> Verified Device Storage -> Playlist Cross-Ref
+        // 3. Locked videoId Download (up to 4 candidates) -> Multi-engine scsearch/SoundCloud/Audius recovery
         var lastErrorMsg: String? = null
-        for (candidate in verifiedCandidates) {
+        for (candidate in verifiedCandidates.take(4)) {
             awaitSpotifyBatchUnpaused()
             val targetUrl = "https://www.youtube.com/watch?v=${candidate.videoId}"
 
-            // Check if this exact videoId was already downloaded concurrently or previously
             val existingByUrl = repository.findExistingSong(sourceUrl = targetUrl)
             if (existingByUrl != null && existingByUrl.isDownloaded && isLocalAudioAccessible(existingByUrl.localUri, cacheManager)) {
                 repository.addSongToPlaylist(playlistId, existingByUrl.id)
+                clearSpotifyTrackProgress(itemId)
                 updateSpotifyTrackItem(itemId) {
                     it.copy(
                         status = com.example.model.SpotifyTrackImportStatus.SAVED,
@@ -3053,6 +3437,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 return
             }
 
+            updateSpotifyTrackProgress(itemId, 0.1f)
             updateSpotifyTrackItem(itemId) {
                 it.copy(
                     status = com.example.model.SpotifyTrackImportStatus.DOWNLOADING,
@@ -3064,6 +3449,7 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 )
             }
 
+            var lastProgressEmitMs = 0L
             val dlResult = downloadManager.downloadDirectUrl(
                 rawUrl = targetUrl,
                 format = "mp3",
@@ -3072,16 +3458,18 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
                 expectedDurationMs = item.durationMs.takeIf { it > 0L } ?: (candidate.durationSeconds * 1000L),
                 expectedCoverUri = candidate.thumbnailUrl.ifBlank { playlistCoverFallback },
                 onProgress = { p, _, _ ->
-                    updateSpotifyTrackItem(itemId) { current ->
-                        if (current.status == com.example.model.SpotifyTrackImportStatus.DOWNLOADING) {
-                            current.copy(progress = p.coerceIn(0.1f, 0.99f))
-                        } else current
+                    val now = System.currentTimeMillis()
+                    if (now - lastProgressEmitMs >= 150L || p >= 0.99f) {
+                        lastProgressEmitMs = now
+                        updateSpotifyTrackProgress(itemId, p.coerceIn(0.1f, 0.99f))
                     }
-                }
+                },
+                enableFallbackSearch = false
             )
 
             if (dlResult.isSuccess) {
                 val savedSong = dlResult.getOrThrow()
+                clearSpotifyTrackProgress(itemId)
                 repository.addSongToPlaylist(playlistId, savedSong.id)
                 syncCurrentSongDownloadedState(null, savedSong)
                 _lastDownloadedSong.value = savedSong
@@ -3102,6 +3490,76 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             }
         }
 
+        // 4. Multi-engine direct recovery (SoundCloud / Audius / Clean YouTube search) before failing
+        if (item.title.isNotBlank()) {
+            awaitSpotifyBatchUnpaused()
+            val scQuery = com.example.util.SpotifyTrackMatcher.buildCleanSearchQuery(item.title, item.artist)
+            val fallbackUri = "scsearch:$scQuery"
+            updateSpotifyTrackProgress(itemId, 0.15f)
+            updateSpotifyTrackItem(itemId) {
+                it.copy(
+                    status = com.example.model.SpotifyTrackImportStatus.DOWNLOADING,
+                    matchedSourceLabel = if (isArabic) "محرك صوتي بديل" else "Alternate Audio Engine",
+                    progress = 0.15f,
+                    suggestedCandidates = pickerResults,
+                    errorMessage = null
+                )
+            }
+            var lastScProgressMs = 0L
+            val scResult = downloadManager.downloadDirectUrl(
+                rawUrl = fallbackUri,
+                format = "mp3",
+                expectedTitle = item.title,
+                expectedArtist = item.artist,
+                expectedDurationMs = item.durationMs,
+                expectedCoverUri = playlistCoverFallback,
+                onProgress = { p, _, _ ->
+                    val now = System.currentTimeMillis()
+                    if (now - lastScProgressMs >= 150L || p >= 0.99f) {
+                        lastScProgressMs = now
+                        updateSpotifyTrackProgress(itemId, p.coerceIn(0.15f, 0.99f))
+                    }
+                }
+            )
+            if (scResult.isSuccess) {
+                val savedSong = scResult.getOrThrow()
+                clearSpotifyTrackProgress(itemId)
+                repository.addSongToPlaylist(playlistId, savedSong.id)
+                syncCurrentSongDownloadedState(null, savedSong)
+                _lastDownloadedSong.value = savedSong
+                updateSpotifyTrackItem(itemId) {
+                    it.copy(
+                        status = com.example.model.SpotifyTrackImportStatus.SAVED,
+                        progress = 1f,
+                        matchedSourceLabel = if (isArabic) "تم الحفظ (محرك بديل)" else "Saved (Alt Engine)",
+                        savedSongId = savedSong.id,
+                        suggestedCandidates = pickerResults,
+                        errorMessage = null
+                    )
+                }
+                return
+            } else if (lastErrorMsg.isNullOrBlank()) {
+                lastErrorMsg = scResult.exceptionOrNull()?.localizedMessage
+            }
+        }
+
+        clearSpotifyTrackProgress(itemId)
+        if (matchResult.needsReview || verifiedCandidates.isEmpty()) {
+            updateSpotifyTrackItem(itemId) {
+                it.copy(
+                    status = com.example.model.SpotifyTrackImportStatus.NEEDS_REVIEW,
+                    progress = 0f,
+                    suggestedCandidates = pickerResults,
+                    errorMessage = if (isArabic) {
+                        "تطابق غير مؤكد — اضغط تعديل لاختيار النسخة الصحيحة"
+                    } else {
+                        "Match unclear — tap Fix Match to choose"
+                    }
+                )
+            }
+            return
+        }
+
         updateSpotifyTrackItem(itemId) {
             it.copy(
                 status = com.example.model.SpotifyTrackImportStatus.FAILED,
@@ -3119,67 +3577,56 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
     private suspend fun findVerifiedOriginalsForSpotifyTrack(
         item: com.example.model.SpotifyPlaylistTrackItem
     ): com.example.util.SpotifyTrackMatchResult {
-        val cleanQueries = com.example.util.SpotifyTrackMatcher.buildSearchQueries(item.title, item.artist)
-        val primaryQuery = cleanQueries.firstOrNull().orEmpty().ifBlank { item.title }
-
-        val candidates1 = runCatching {
-            youTubeSearchEngine.searchRawCandidates(primaryQuery, MusicResultType.SONGS)
-        }.getOrDefault(emptyList())
-
-        val eval1 = com.example.util.SpotifyTrackMatcher.evaluateTrackMatch(
-            candidates = candidates1,
-            expectedTitle = item.title,
-            expectedArtist = item.artist,
-            expectedDurationMs = item.durationMs,
-            autoLimit = 3,
-            pickerLimit = 4
-        )
-        if (!eval1.needsReview && eval1.verifiedForAutoDownload.isNotEmpty()) {
-            return eval1
-        }
-
+        val queries = com.example.util.SpotifyTrackMatcher.buildExtendedSearchQueries(item.title, item.artist)
         val combined = linkedMapOf<String, com.example.util.SearchRanker.RawSearchCandidate>()
-        candidates1.forEach { combined[it.videoId] = it }
 
-        val secondaryQuery = cleanQueries.getOrNull(1)
-        if (!secondaryQuery.isNullOrBlank()) {
-            val candidates2 = runCatching {
-                youTubeSearchEngine.searchRawCandidates(secondaryQuery, MusicResultType.SONGS)
+        for (query in queries.take(4)) {
+            val batch = runCatching {
+                youTubeSearchEngine.searchRawCandidates(query, MusicResultType.SONGS, preserveExactQuery = true)
             }.getOrDefault(emptyList())
-            candidates2.forEach { combined.putIfAbsent(it.videoId, it) }
+            batch.forEach { combined.putIfAbsent(it.videoId, it) }
 
-            val eval2 = com.example.util.SpotifyTrackMatcher.evaluateTrackMatch(
+            val eval = com.example.util.SpotifyTrackMatcher.evaluateTrackMatch(
                 candidates = combined.values.toList(),
                 expectedTitle = item.title,
                 expectedArtist = item.artist,
                 expectedDurationMs = item.durationMs,
-                autoLimit = 3,
+                autoLimit = 4,
                 pickerLimit = 4
             )
-            if (!eval2.needsReview && eval2.verifiedForAutoDownload.isNotEmpty()) {
-                return eval2
+            if (!eval.needsReview && eval.verifiedForAutoDownload.isNotEmpty()) {
+                return eval
             }
         }
 
-        // Fallback recall ONLY if zero raw candidates were returned at all
-        if (combined.isEmpty()) {
-            val coreOnly = com.example.util.SpotifyTrackMatcher.extractCoreTitle(item.title)
-            if (coreOnly.isNotBlank() && !coreOnly.equals(primaryQuery, ignoreCase = true)) {
-                val fallbackCands = runCatching {
-                    youTubeSearchEngine.searchRawCandidates(coreOnly, MusicResultType.SONGS)
-                }.getOrDefault(emptyList())
-                fallbackCands.forEach { combined.putIfAbsent(it.videoId, it) }
-            }
-        }
-
-        return com.example.util.SpotifyTrackMatcher.evaluateTrackMatch(
+        val finalEval = com.example.util.SpotifyTrackMatcher.evaluateTrackMatch(
             candidates = combined.values.toList(),
             expectedTitle = item.title,
             expectedArtist = item.artist,
             expectedDurationMs = item.durationMs,
-            autoLimit = 3,
+            autoLimit = 4,
             pickerLimit = 4
         )
+        if (!finalEval.needsReview && finalEval.verifiedForAutoDownload.isNotEmpty()) {
+            return finalEval
+        }
+
+        // Clean fallback for valid official music videos / label channels slightly past strict bar
+        val relaxedClean = com.example.util.SpotifyTrackMatcher.selectRelaxedCleanFallback(
+            candidates = combined.values.toList(),
+            expectedTitle = item.title,
+            expectedArtist = item.artist,
+            expectedDurationMs = item.durationMs,
+            limit = 4
+        )
+        if (relaxedClean.isNotEmpty()) {
+            return finalEval.copy(
+                verifiedForAutoDownload = relaxedClean,
+                needsReview = false
+            )
+        }
+
+        return finalEval
     }
 
     private suspend fun findExistingPlayableLocalSongForSpotify(
@@ -3212,16 +3659,33 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    private fun updateSpotifyTrackProgress(itemId: String, progress: Float) {
+        _spotifyTrackProgress.update { current ->
+            val prev = current[itemId]
+            if (prev != null && kotlin.math.abs(prev - progress) < 0.01f) {
+                current
+            } else {
+                current + (itemId to progress)
+            }
+        }
+    }
+
+    private fun clearSpotifyTrackProgress(itemId: String) {
+        _spotifyTrackProgress.update { current ->
+            if (itemId in current) current - itemId else current
+        }
+    }
+
     private fun updateSpotifyTrackItem(
         itemId: String,
         transform: (com.example.model.SpotifyPlaylistTrackItem) -> com.example.model.SpotifyPlaylistTrackItem
     ) {
         _spotifyImportState.update { state ->
-            state.copy(
-                tracks = state.tracks.map { item ->
-                    if (item.id == itemId) transform(item) else item
-                }
-            )
+            val idx = state.tracks.indexOfFirst { it.id == itemId }
+            if (idx < 0) return@update state
+            val mutable = state.tracks.toMutableList()
+            mutable[idx] = transform(mutable[idx])
+            state.copy(tracks = mutable)
         }
     }
 
@@ -3254,6 +3718,22 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         }
     }
 
+    fun addSongToPlaylist(playlistId: Long, song: Song) {
+        viewModelScope.launch(Dispatchers.IO) {
+            val resolvedId = if (song.id > 0L) {
+                song.id
+            } else {
+                val existing = song.sourceUrl?.takeIf { it.isNotBlank() }?.let {
+                    repository.findExistingSong(sourceUrl = it)
+                } ?: repository.findExistingSong(title = song.title, artist = song.artist)
+                existing?.id ?: repository.insertSong(song)
+            }
+            if (resolvedId > 0L) {
+                repository.addSongToPlaylist(playlistId, resolvedId)
+            }
+        }
+    }
+
     fun removeSongFromPlaylist(playlistId: Long, songId: Long) {
         viewModelScope.launch(Dispatchers.IO) {
             repository.removeSongFromPlaylist(playlistId, songId)
@@ -3276,8 +3756,21 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         socialCoordinator.triggerUpdateDownload(onFeedback)
     }
 
-    fun openStoreForUpdate() {
-        socialCoordinator.openStoreForUpdate()
+    fun openInstallPermissionSettings() {
+        socialCoordinator.openInstallPermissionSettings()
+    }
+
+    fun dismissInstallPermissionPrompt() {
+        socialCoordinator.dismissInstallPermissionPrompt()
+    }
+
+    fun resumePendingApkInstall(onFeedback: (String) -> Unit = {}) {
+        socialCoordinator.resumePendingApkInstall(onFeedback)
+    }
+
+
+    fun dismissBroadcastBanner(broadcastId: String) {
+        socialCoordinator.dismissBroadcastBanner(broadcastId)
     }
 
     fun markNotificationRead(id: String) {
@@ -3294,6 +3787,10 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
 
     fun searchFriends() {
         socialCoordinator.searchFriends()
+    }
+
+    fun addFriendDirectly(target: com.example.model.PublicUserProfile) {
+        socialCoordinator.addFriendDirectly(target)
     }
 
     fun sendFriendRequest(target: com.example.model.PublicUserProfile) {
@@ -3350,8 +3847,188 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
         socialCoordinator.publishAdminRelease(draft, onSuccess)
     }
 
+    fun deleteAdminReleaseConfig() {
+        socialCoordinator.deleteAdminReleaseConfig()
+    }
+
+    fun fetchLatestGitHubReleaseForAdmin(
+        repoInput: String,
+        onCompleted: (Result<com.example.model.AppReleaseInfo?>) -> Unit
+    ) {
+        socialCoordinator.fetchLatestGitHubReleaseForAdmin(repoInput, onCompleted)
+    }
+
+    fun clearActiveUpdateAnnouncement() {
+        socialCoordinator.clearActiveUpdateAnnouncement()
+    }
+
     fun clearAdminMessage() {
         socialCoordinator.clearAdminMessage()
+    }
+
+    // ==================== USER PROFILE & COLLABORATIVE PLAYLISTS ====================
+
+    fun openUserProfile(targetUid: String) {
+        socialCoordinator.openUserProfile(
+            targetUid = targetUid,
+            localStats = statsSnapshot.value,
+            localFollowedArtists = followedArtists.value
+        )
+    }
+
+    fun closeUserProfile() {
+        socialCoordinator.closeUserProfile()
+    }
+
+    fun saveOwnProfileEdits(
+        displayName: String,
+        handle: String,
+        avatarUri: String?,
+        onCompleted: (Result<UserProfile>) -> Unit
+    ) {
+        socialCoordinator.saveOwnProfileEdits(
+            displayName = displayName,
+            rawHandle = handle,
+            avatarUri = avatarUri,
+            currentSong = _playerState.value.currentSong,
+            isPlaying = _playerState.value.isPlaying
+        ) { res ->
+            res.onSuccess { updated ->
+                _userProfile.value = updated
+                viewModelScope.launch(Dispatchers.IO) {
+                    firestoreSync.saveUserProfile(updated)
+                }
+            }
+            onCompleted(res)
+        }
+    }
+
+    fun openSharedPlaylist(playlistId: String) {
+        socialCoordinator.openSharedPlaylist(playlistId)
+    }
+
+    fun closeSharedPlaylist() {
+        socialCoordinator.closeSharedPlaylist()
+    }
+
+    fun promoteOrSharePlaylist(
+        localPlaylist: Playlist,
+        localSongs: List<Song>,
+        onResult: (Result<com.example.model.SharedPlaylist>) -> Unit
+    ) {
+        socialCoordinator.promoteOrSharePlaylist(localPlaylist, localSongs, onResult)
+    }
+
+    fun inviteFriendToSharedPlaylist(
+        playlistId: String,
+        friend: com.example.model.PublicUserProfile,
+        onResult: (Result<Unit>) -> Unit
+    ) {
+        socialCoordinator.inviteFriendToSharedPlaylist(playlistId, friend, onResult)
+    }
+
+    fun joinSharedPlaylistByCode(
+        rawCode: String,
+        onResult: (Result<com.example.model.SharedPlaylist>) -> Unit
+    ) {
+        socialCoordinator.joinSharedPlaylistByCode(rawCode, onResult)
+    }
+
+    fun addSongToSharedPlaylist(
+        playlistId: String,
+        song: Song,
+        onResult: (Result<Unit>) -> Unit = {}
+    ) {
+        socialCoordinator.addSongToSharedPlaylist(playlistId, song, onResult)
+    }
+
+    fun removeTrackFromSharedPlaylist(playlistId: String, trackId: String) {
+        socialCoordinator.removeTrackFromSharedPlaylist(playlistId, trackId)
+    }
+
+    fun moveTrackInSharedPlaylist(playlistId: String, fromIndex: Int, toIndex: Int) {
+        socialCoordinator.moveTrackInSharedPlaylist(playlistId, fromIndex, toIndex)
+    }
+
+    fun deleteOrLeaveSharedPlaylist(playlistId: String, onDone: () -> Unit = {}) {
+        socialCoordinator.deleteOrLeaveSharedPlaylist(playlistId, onDone)
+    }
+
+    fun playTrackByMetadata(title: String, artist: String, coverUrl: String = "") {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        if (cleanTitle.isBlank()) return
+        val localMatch = allSongs.value.firstOrNull { song ->
+            AudioDownloadManager.isSameTitle(song.title, cleanTitle) &&
+                (cleanArtist.isBlank() || com.example.util.ArtistNormalizer.isSameArtist(song.artist, cleanArtist))
+        } ?: allSongs.value.firstOrNull { song ->
+            AudioDownloadManager.isSameTitle(song.title, cleanTitle)
+        }
+        if (localMatch != null) {
+            playSong(localMatch, listOf(localMatch))
+            return
+        }
+        viewModelScope.launch {
+            val query = listOf(cleanTitle, cleanArtist).filter { it.isNotBlank() }.joinToString(" - ")
+            val res = withContext(Dispatchers.IO) {
+                youTubeSearchEngine.search(query, com.example.model.MusicResultType.SONGS)
+            }
+            val topHit = res.getOrNull()?.firstOrNull()
+            if (topHit != null) {
+                playYouTubeSearchResult(
+                    topHit.copy(
+                        thumbnailUrl = topHit.thumbnailUrl.ifBlank { coverUrl }
+                    )
+                )
+            } else {
+                _playerState.update {
+                    it.copy(
+                        errorMessage = if (_appLanguage.value == com.example.util.AppLanguage.ARABIC) {
+                            "تعذر العثور على الأغنية للتشغيل."
+                        } else {
+                            "Could not find track to play."
+                        }
+                    )
+                }
+            }
+        }
+    }
+
+    fun downloadAllSongs(songs: List<Song>): Int {
+        val cacheManager = com.example.cache.StreamAudioCacheManager.getInstance(context)
+        val pending = songs.filter { song ->
+            !(song.isDownloaded && isLocalAudioAccessible(song.localUri, cacheManager))
+        }
+        if (pending.isEmpty()) return 0
+        viewModelScope.launch(Dispatchers.IO) {
+            val limiter = Semaphore(2)
+            coroutineScope {
+                for (song in pending) {
+                    launch {
+                        limiter.withPermit {
+                            val resolved = findExistingSongByMetaOrUrl(song, cacheManager)
+                            if (resolved == null) {
+                                withContext(Dispatchers.Main) {
+                                    downloadSong(song)
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        return pending.size
+    }
+
+    private suspend fun findExistingSongByMetaOrUrl(
+        song: Song,
+        cacheManager: com.example.cache.StreamAudioCacheManager
+    ): Song? {
+        val byUrl = song.sourceUrl?.takeIf { it.isNotBlank() }?.let { repository.findExistingSong(sourceUrl = it) }
+        if (byUrl != null && byUrl.isDownloaded && isLocalAudioAccessible(byUrl.localUri, cacheManager)) return byUrl
+        val byMeta = repository.findExistingSong(title = song.title, artist = song.artist)
+        if (byMeta != null && byMeta.isDownloaded && isLocalAudioAccessible(byMeta.localUri, cacheManager)) return byMeta
+        return null
     }
 
     fun clearError() {
@@ -3441,8 +4118,14 @@ class MusicViewModel(application: Application) : AndroidViewModel(application) {
             } catch (_: Exception) {}
             networkCallback = null
         }
+        sleepTimerJob?.cancel()
+        sleepTimerJob = null
+        artistSpotlightJob?.cancel()
+        artistSpotlightJob = null
+        artistProfileJob?.cancel()
+        artistProfileJob = null
         try {
-            audioRoutingManager.release()
+            audioRoutingManager.removeRouteChangedListener(routingDeviceListener)
         } catch (_: Exception) {}
         if (isBoundToMediaService) {
             try {

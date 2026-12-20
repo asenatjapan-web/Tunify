@@ -66,6 +66,8 @@ import com.example.util.ArtistNormalizer
 import com.example.util.ColorExtractor
 import com.example.util.LocalAppLanguage
 import com.example.util.appStrings
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import kotlinx.coroutines.flow.StateFlow
 import kotlin.math.roundToInt
 
 /**
@@ -92,6 +94,7 @@ fun MiniPlayer(
     onClick: () -> Unit,
     streamStatus: String? = null,
     streamProgress: Float? = null,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -281,43 +284,63 @@ fun MiniPlayer(
                     }
                 }
 
-                // Sleek 2dp progress bar running seamlessly along the bottom edge
-                if (isBuffering) {
-                    val prep = streamProgress
-                    if (prep != null && prep > 0.08f && prep < 1f) {
-                        LinearProgressIndicator(
-                            progress = { prep.coerceIn(0f, 1f) },
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp),
-                            color = animatedAccent,
-                            trackColor = Color.White.copy(alpha = 0.14f)
-                        )
-                    } else {
-                        LinearProgressIndicator(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(2.dp),
-                            color = animatedAccent,
-                            trackColor = Color.White.copy(alpha = 0.14f)
-                        )
-                    }
-                } else {
-                    val progress = if (duration > 0L) {
-                        (currentPosition.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
-                    } else 0f
-
-                    LinearProgressIndicator(
-                        progress = { progress },
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(2.dp),
-                        color = animatedAccent,
-                        trackColor = Color.White.copy(alpha = 0.14f)
-                    )
-                }
+                // Sleek 2dp progress bar running seamlessly along the bottom edge (isolated recomposition)
+                MiniPlayerProgressBar(
+                    isBuffering = isBuffering,
+                    streamProgress = streamProgress,
+                    duration = duration,
+                    fallbackPosition = currentPosition,
+                    playbackPositionMsFlow = playbackPositionMsFlow,
+                    accentColor = animatedAccent
+                )
             }
         }
+    }
+}
+
+@Composable
+private fun MiniPlayerProgressBar(
+    isBuffering: Boolean,
+    streamProgress: Float?,
+    duration: Long,
+    fallbackPosition: Long,
+    playbackPositionMsFlow: StateFlow<Long>?,
+    accentColor: Color
+) {
+    if (isBuffering) {
+        val prep = streamProgress
+        if (prep != null && prep > 0.08f && prep < 1f) {
+            LinearProgressIndicator(
+                progress = { prep.coerceIn(0f, 1f) },
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = accentColor,
+                trackColor = Color.White.copy(alpha = 0.14f)
+            )
+        } else {
+            LinearProgressIndicator(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(2.dp),
+                color = accentColor,
+                trackColor = Color.White.copy(alpha = 0.14f)
+            )
+        }
+    } else {
+        val livePos = playbackPositionMsFlow?.collectAsStateWithLifecycle()?.value ?: fallbackPosition
+        val progress = if (duration > 0L) {
+            (livePos.toFloat() / duration.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+
+        LinearProgressIndicator(
+            progress = { progress },
+            modifier = Modifier
+                .fillMaxWidth()
+                .height(2.dp),
+            color = accentColor,
+            trackColor = Color.White.copy(alpha = 0.14f)
+        )
     }
 }
 
@@ -330,6 +353,7 @@ fun MiniPlayer(
     onFavoriteClick: (() -> Unit)? = null,
     onExpandClick: () -> Unit,
     palette: AmbientPalette? = null,
+    playbackPositionMsFlow: StateFlow<Long>? = null,
     modifier: Modifier = Modifier
 ) {
     val song = playerState.currentSong
@@ -358,7 +382,8 @@ fun MiniPlayer(
                 onFavoriteClick = onFavoriteClick,
                 onClick = onExpandClick,
                 streamStatus = playerState.streamPreparationStatus,
-                streamProgress = playerState.streamPreparationProgress
+                streamProgress = playerState.streamPreparationProgress,
+                playbackPositionMsFlow = playbackPositionMsFlow
             )
         }
     }

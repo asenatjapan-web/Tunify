@@ -74,7 +74,8 @@ fun DownloadsScreen(
     onRemoveTask: (String) -> Unit,
     onShareLyricCard: ((Song) -> Unit)? = null,
     followedArtists: List<FollowedArtistEntity> = emptyList(),
-    onToggleFollowArtist: (artistName: String, avatarUrl: String, genre: String) -> Unit = { _, _, _ -> }
+    onToggleFollowArtist: (artistName: String, avatarUrl: String, genre: String) -> Unit = { _, _, _ -> },
+    onOpenArtistProfile: (artistName: String, avatarUrl: String) -> Unit = { _, _ -> }
 ) {
     val strings = LocalAppStrings.current
     val followedCanonicalIds = remember(followedArtists) {
@@ -195,7 +196,11 @@ fun DownloadsScreen(
                     color = MaterialTheme.colorScheme.onBackground
                 )
             }
-            items(activeTasks, key = { it.id }) { task ->
+            items(
+                items = activeTasks,
+                key = { "active_${it.id}" },
+                contentType = { "active_task" }
+            ) { task ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.5f))
@@ -254,7 +259,11 @@ fun DownloadsScreen(
                     }
                 }
             }
-            items(failedTasks, key = { it.id }) { task ->
+            items(
+                items = failedTasks,
+                key = { "failed_${it.id}" },
+                contentType = { "failed_task" }
+            ) { task ->
                 Card(
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.25f))
@@ -358,7 +367,11 @@ fun DownloadsScreen(
                 }
             }
         } else {
-            items(downloadedSongs, key = { it.id }) { song ->
+            items(
+                items = downloadedSongs,
+                key = { "dl_${it.id}" },
+                contentType = { "downloaded_song" }
+            ) { song ->
                 val artistFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(song.artist))
                 SongItemRow(
                     song = song,
@@ -376,7 +389,10 @@ fun DownloadsScreen(
                             song.coverUri ?: song.artworkUrl ?: "",
                             ""
                         )
-                    }
+                    },
+                    onArtistClick = if (!ArtistNormalizer.isUnknownArtist(song.artist)) {
+                        { onOpenArtistProfile(song.artist, song.coverUri ?: song.artworkUrl ?: "") }
+                    } else null
                 )
             }
         }

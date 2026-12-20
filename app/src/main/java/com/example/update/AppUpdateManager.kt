@@ -113,7 +113,7 @@ object AppUpdateManager {
                 changelogAr = body,
                 changelogEn = body,
                 apkDownloadUrl = apkAssetUrl.ifBlank { if (isSafeHttpUrl(htmlUrl)) htmlUrl else "" },
-                storeUrl = if (isSafeHttpUrl(htmlUrl)) htmlUrl else "",
+                storeUrl = "",
                 forceUpdate = false,
                 source = ReleaseSource.GITHUB,
                 publishedAtMs = System.currentTimeMillis()
@@ -161,26 +161,33 @@ object AppUpdateManager {
         firestoreRelease: AppReleaseInfo?,
         githubRelease: AppReleaseInfo?
     ): AppReleaseInfo? {
-        if (firestoreRelease == null) return githubRelease
-        if (githubRelease == null) return firestoreRelease
+        val activeFirestore = firestoreRelease?.takeIf { it.isActive }
+        if (activeFirestore == null) return githubRelease
+        if (githubRelease == null) return activeFirestore
 
         val githubIsNewer = isNewerVersion(
-            currentVersion = firestoreRelease.latestVersion,
+            currentVersion = activeFirestore.latestVersion,
             latestVersion = githubRelease.latestVersion,
-            currentCode = firestoreRelease.latestVersionCode,
+            currentCode = activeFirestore.latestVersionCode,
             latestCode = githubRelease.latestVersionCode
         )
-        val primary = if (githubIsNewer) githubRelease else firestoreRelease
-        val secondary = if (githubIsNewer) firestoreRelease else githubRelease
+        val primary = if (githubIsNewer || githubRelease.apkDownloadUrl.endsWith(".apk", ignoreCase = true)) {
+            githubRelease
+        } else {
+            activeFirestore
+        }
+        val secondary = if (primary === githubRelease) activeFirestore else githubRelease
 
         return primary.copy(
             changelogAr = primary.changelogAr.ifBlank { secondary.changelogAr },
             changelogEn = primary.changelogEn.ifBlank { secondary.changelogEn },
-            apkDownloadUrl = primary.apkDownloadUrl.ifBlank { secondary.apkDownloadUrl },
-            storeUrl = primary.storeUrl.ifBlank { secondary.storeUrl },
+            apkDownloadUrl = githubRelease.apkDownloadUrl.takeIf { it.endsWith(".apk", ignoreCase = true) }
+                ?: primary.apkDownloadUrl.ifBlank { secondary.apkDownloadUrl },
+            storeUrl = "", // Never redirect update flows to Google Play Store
             githubRepo = primary.githubRepo.ifBlank { secondary.githubRepo },
-            forceUpdate = firestoreRelease.forceUpdate,
-            latestVersionCode = maxOf(firestoreRelease.latestVersionCode, githubRelease.latestVersionCode),
+            isActive = true,
+            forceUpdate = activeFirestore.forceUpdate,
+            latestVersionCode = maxOf(activeFirestore.latestVersionCode, githubRelease.latestVersionCode),
             source = ReleaseSource.COMBINED
         )
     }
@@ -191,99 +198,180 @@ object AppUpdateManager {
         return trimmed.startsWith("https://") || trimmed.startsWith("http://")
     }
 
+    fun canInstallApks(context: Context): Boolean {
+        return if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.O) {
+            runCatching { context.packageManager.canRequestPackageInstalls() }.getOrDefault(false)
+        } else {
+            true
+        }
+    }
+
+    fun openInstallPermissionSettings(context: Context): Boolean {
+        if (android.os.Build.VERSION.SDK_INT < android.os.Build.VERSION_CODES.O) return true
+        return try {
+            val intent = Intent(
+                android.provider.Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                Uri.parse("package:${context.packageName}")
+            ).apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            }
+            context.startActivity(intent)
+            true
+        } catch (e: Exception) {
+            Log.w(TAG, "Unable to open unknown app sources settings: ${e.message}")
+            false
+        }
+    }
+
     /**
-     * Play-policy compliant APK / Release download:
-     * Uses Android's DownloadManager for direct `.apk` assets (saving to Downloads with system notification)
-     * and gracefully falls back to opening the release URL in the browser.
+     * Streams a GitHub Release `.apk` asset directly into app-private storage (`files/updates/`)
+     * with live progress reporting so the user can install it immediately inside Tunify.
      */
-    fun downloadOrOpenUpdate(
+    suspend fun downloadApkInApp(
         context: Context,
         release: AppReleaseInfo,
-        isArabic: Boolean
-    ): Result<String> {
-        val apkUrl = release.apkDownloadUrl.trim()
-        val storeUrl = release.storeUrl.trim()
-
-        if (isSafeHttpUrl(apkUrl) && apkUrl.contains(".apk", ignoreCase = true)) {
-            try {
-                val dm = context.getSystemService(Context.DOWNLOAD_SERVICE) as? DownloadManager
-                if (dm != null) {
-                    val safeVer = release.latestVersion.replace(Regex("[^a-zA-Z0-9._-]"), "_")
-                        .ifBlank { "latest" }
-                    val request = DownloadManager.Request(Uri.parse(apkUrl))
-                        .setTitle("Tunify v$safeVer")
-                        .setDescription(
-                            if (isArabic) "جاري تحميل تحديث تونيفاي..." else "Downloading Tunify update..."
-                        )
-                        .setNotificationVisibility(
-                            DownloadManager.Request.VISIBILITY_VISIBLE_NOTIFY_COMPLETED
-                        )
-                        .setAllowedOverMetered(true)
-                        .setAllowedOverRoaming(true)
-                        .setDestinationInExternalPublicDir(
-                            Environment.DIRECTORY_DOWNLOADS,
-                            "Tunify-v$safeVer.apk"
-                        )
-                    dm.enqueue(request)
-                    return Result.success(
-                        if (isArabic) {
-                            "بدأ تحميل ملف التحديث (APK) في مجلد التنزيلات"
-                        } else {
-                            "Started downloading APK to your Downloads folder"
-                        }
-                    )
-                }
-            } catch (e: Exception) {
-                Log.w(TAG, "DownloadManager enqueue failed, opening in browser: ${e.message}")
+        isArabic: Boolean,
+        onProgress: (progress: Float, downloadedBytes: Long, totalBytes: Long) -> Unit
+    ): Result<java.io.File> = withContext(Dispatchers.IO) {
+        var apkUrl = release.apkDownloadUrl.trim()
+        // If only a GitHub repo is set or URL isn't a direct .apk asset, try resolving from GitHub latest release API
+        if ((!isSafeHttpUrl(apkUrl) || !apkUrl.contains(".apk", ignoreCase = true)) &&
+            release.githubRepo.isNotBlank()
+        ) {
+            val latest = fetchGitHubLatestRelease(release.githubRepo).getOrNull()
+            val candidateApk = latest?.apkDownloadUrl?.trim().orEmpty()
+            if (isSafeHttpUrl(candidateApk) && candidateApk.contains(".apk", ignoreCase = true)) {
+                apkUrl = candidateApk
             }
         }
 
-        val fallbackUrl = when {
-            isSafeHttpUrl(apkUrl) -> apkUrl
-            isSafeHttpUrl(storeUrl) -> storeUrl
-            else -> ""
-        }
-        if (fallbackUrl.isNotBlank() && openExternalUrl(context, fallbackUrl)) {
-            return Result.success(
-                if (isArabic) "تم فتح صفحة التحديث في المتصفح" else "Opened update page in browser"
+        if (!isSafeHttpUrl(apkUrl) || !apkUrl.contains(".apk", ignoreCase = true)) {
+            return@withContext Result.failure(
+                IllegalStateException(
+                    if (isArabic) {
+                        "لا يوجد ملف APK مباشر مرفق في إصدار GitHub الحالي."
+                    } else {
+                        "No direct APK file found in the latest GitHub release."
+                    }
+                )
             )
         }
 
-        if (openPlayStoreListing(context, storeUrl.takeIf { it.isNotBlank() })) {
-            return Result.success(
-                if (isArabic) "تم فتح صفحة التطبيق في المتجر" else "Opened app listing in store"
-            )
+        val updatesDir = java.io.File(context.filesDir, "updates").apply { mkdirs() }
+        // Clean stale APKs before downloading
+        updatesDir.listFiles()?.forEach { old ->
+            runCatching { old.delete() }
         }
 
-        return Result.failure(
-            IllegalStateException(
-                if (isArabic) "لا يوجد رابط تحديث متاح حالياً" else "No update download link available"
-            )
-        )
+        val safeVer = release.latestVersion.replace(Regex("[^a-zA-Z0-9._-]"), "_")
+            .ifBlank { "latest" }
+        val partFile = java.io.File(updatesDir, "Tunify-v$safeVer.apk.part")
+        val finalFile = java.io.File(updatesDir, "Tunify-v$safeVer.apk")
+
+        val downloadClient = httpClient.newBuilder()
+            .connectTimeout(15, TimeUnit.SECONDS)
+            .readTimeout(60, TimeUnit.SECONDS)
+            .followRedirects(true)
+            .followSslRedirects(true)
+            .build()
+
+        return@withContext try {
+            val req = Request.Builder()
+                .url(apkUrl)
+                .header("User-Agent", "Tunify-Android")
+                .header("Accept", "application/vnd.android.package-archive,application/octet-stream,*/*")
+                .get()
+                .build()
+
+            downloadClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) {
+                    return@withContext Result.failure(
+                        IllegalStateException(
+                            if (isArabic) "تعذر تحميل ملف التحديث (HTTP ${resp.code})"
+                            else "Failed to download APK (HTTP ${resp.code})"
+                        )
+                    )
+                }
+                val body = resp.body ?: return@withContext Result.failure(
+                    IllegalStateException(if (isArabic) "استجابة التحميل فارغة" else "Empty download response")
+                )
+                val totalBytes = body.contentLength().coerceAtLeast(0L)
+                var downloaded = 0L
+                val buffer = ByteArray(32 * 1024)
+                var lastReportMs = 0L
+
+                body.byteStream().use { input ->
+                    java.io.FileOutputStream(partFile).use { output ->
+                        while (true) {
+                            val read = input.read(buffer)
+                            if (read == -1) break
+                            output.write(buffer, 0, read)
+                            downloaded += read
+                            val now = System.currentTimeMillis()
+                            if (now - lastReportMs >= 120L) {
+                                lastReportMs = now
+                                val pct = if (totalBytes > 0L) (downloaded.toFloat() / totalBytes.toFloat()).coerceIn(0f, 0.99f) else 0.1f
+                                onProgress(pct, downloaded, totalBytes)
+                            }
+                        }
+                        output.flush()
+                    }
+                }
+
+                // Verify ZIP/APK signature ('PK') & reasonable size
+                if (!partFile.exists() || partFile.length() < 100_000L) {
+                    runCatching { partFile.delete() }
+                    return@withContext Result.failure(
+                        IllegalStateException(if (isArabic) "ملف APK غير مكتمل أو تالف" else "Downloaded APK is incomplete")
+                    )
+                }
+                val header = ByteArray(2)
+                java.io.FileInputStream(partFile).use { it.read(header) }
+                if (header[0] != 'P'.code.toByte() || header[1] != 'K'.code.toByte()) {
+                    runCatching { partFile.delete() }
+                    return@withContext Result.failure(
+                        IllegalStateException(if (isArabic) "الرابط لم يُعد ملف APK صالحاً" else "Downloaded file is not a valid APK")
+                    )
+                }
+
+                if (finalFile.exists()) finalFile.delete()
+                if (!partFile.renameTo(finalFile)) {
+                    partFile.copyTo(finalFile, overwrite = true)
+                    partFile.delete()
+                }
+                onProgress(1f, finalFile.length(), maxOf(totalBytes, finalFile.length()))
+                Result.success(finalFile)
+            }
+        } catch (e: Exception) {
+            runCatching { partFile.delete() }
+            Log.w(TAG, "In-app APK download failed: ${e.message}")
+            Result.failure(e)
+        }
     }
 
-    fun openPlayStoreListing(context: Context, customStoreUrl: String? = null): Boolean {
-        val pkg = context.packageName
-        if (!customStoreUrl.isNullOrBlank() && isSafeHttpUrl(customStoreUrl)) {
-            if (openExternalUrl(context, customStoreUrl)) return true
+    fun launchApkInstaller(context: Context, apkFile: java.io.File, isArabic: Boolean): Result<String> {
+        if (!apkFile.exists()) {
+            return Result.failure(
+                IllegalStateException(if (isArabic) "ملف التحديث غير موجود" else "Update APK file missing")
+            )
         }
-        val marketIntent = Intent(Intent.ACTION_VIEW, Uri.parse("market://details?id=$pkg")).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-        }
-        try {
-            context.startActivity(marketIntent)
-            return true
-        } catch (_: ActivityNotFoundException) {
-            return openExternalUrl(
+        return try {
+            val uri = androidx.core.content.FileProvider.getUriForFile(
                 context,
-                "https://play.google.com/store/apps/details?id=$pkg"
+                "${context.packageName}.fileprovider",
+                apkFile
+            )
+            val intent = Intent(Intent.ACTION_VIEW).apply {
+                setDataAndType(uri, "application/vnd.android.package-archive")
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            context.startActivity(intent)
+            Result.success(
+                if (isArabic) "تم فتح مثبت التحديث لتثبيت آخر إصدار" else "Opened installer for the new Tunify update"
             )
         } catch (e: Exception) {
-            Log.w(TAG, "Failed opening Play Store market URI: ${e.message}")
-            return openExternalUrl(
-                context,
-                "https://play.google.com/store/apps/details?id=$pkg"
-            )
+            Log.w(TAG, "launchApkInstaller failed: ${e.message}")
+            Result.failure(e)
         }
     }
 

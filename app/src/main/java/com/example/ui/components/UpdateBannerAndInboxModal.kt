@@ -22,19 +22,21 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
+import androidx.compose.material.icons.filled.AdminPanelSettings
 import androidx.compose.material.icons.filled.Campaign
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DoneAll
 import androidx.compose.material.icons.filled.NotificationsNone
 import androidx.compose.material.icons.filled.PriorityHigh
-import androidx.compose.material.icons.filled.Shop
 import androidx.compose.material.icons.filled.SystemUpdate
+import androidx.compose.material3.AlertDialog
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.Surface
@@ -69,8 +71,11 @@ import java.util.Date
 @Composable
 fun InAppUpdateBanner(
     release: AppReleaseInfo,
+    isDownloading: Boolean = false,
+    downloadProgress: Float = 0f,
+    hasDownloadedApk: Boolean = false,
+    downloadError: String? = null,
     onUpdateNow: () -> Unit,
-    onOpenStore: () -> Unit,
     onDismiss: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -155,50 +160,211 @@ fun InAppUpdateBanner(
 
             Spacer(modifier = Modifier.height(10.dp))
 
+            if (isDownloading) {
+                LinearProgressIndicator(
+                    progress = { downloadProgress.coerceIn(0.02f, 1f) },
+                    color = MaterialTheme.colorScheme.primary,
+                    trackColor = Color.White.copy(alpha = 0.14f),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(6.dp)
+                        .clip(RoundedCornerShape(999.dp))
+                )
+                Spacer(modifier = Modifier.height(8.dp))
+            }
+
+            if (!downloadError.isNullOrBlank()) {
+                Text(
+                    text = downloadError,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.error,
+                    modifier = Modifier.padding(bottom = 8.dp)
+                )
+            }
+
+            val pct = (downloadProgress * 100f).toInt().coerceIn(0, 100)
+            Button(
+                onClick = onUpdateNow,
+                enabled = !isDownloading,
+                shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.buttonColors(
+                    containerColor = MaterialTheme.colorScheme.primary,
+                    contentColor = MaterialTheme.colorScheme.onPrimary
+                ),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(48.dp)
+                    .testTag("banner_update_now_btn")
+            ) {
+                Icon(
+                    imageVector = Icons.Default.SystemUpdate,
+                    contentDescription = null,
+                    modifier = Modifier.size(18.dp)
+                )
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = when {
+                        isDownloading -> copy.updateDownloadingProgress(pct)
+                        hasDownloadedApk -> copy.updateInstallNowBtn
+                        else -> copy.updateNowBtn
+                    },
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1
+                )
+            }
+        }
+    }
+}
+
+@Composable
+fun InAppBroadcastBanner(
+    broadcast: BroadcastNotification,
+    onViewInbox: () -> Unit,
+    onDismiss: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val language = LocalAppLanguage.current
+    val copy = rememberSocialUpdateCopy(language)
+    val context = LocalContext.current
+    val priority = remember(broadcast.priority) { broadcast.resolvedPriority() }
+    val bodyText = remember(broadcast) { broadcast.resolvedBody() }
+
+    val accentColor = when (priority) {
+        BroadcastPriority.UPDATE -> MaterialTheme.colorScheme.primary
+        BroadcastPriority.IMPORTANT -> Color(0xFFF59E0B)
+        BroadcastPriority.NORMAL -> MaterialTheme.colorScheme.secondary
+    }
+    val priorityLabel = when (priority) {
+        BroadcastPriority.UPDATE -> copy.priorityUpdate
+        BroadcastPriority.IMPORTANT -> copy.priorityImportant
+        BroadcastPriority.NORMAL -> copy.priorityNormal
+    }
+    val icon = when (priority) {
+        BroadcastPriority.UPDATE -> Icons.Default.SystemUpdate
+        BroadcastPriority.IMPORTANT -> Icons.Default.PriorityHigh
+        BroadcastPriority.NORMAL -> Icons.Default.Campaign
+    }
+
+    Card(
+        shape = RoundedCornerShape(20.dp),
+        colors = CardDefaults.cardColors(containerColor = Color.Transparent),
+        border = BorderStroke(1.dp, accentColor.copy(alpha = 0.55f)),
+        modifier = modifier
+            .fillMaxWidth()
+            .testTag("in_app_broadcast_banner")
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .background(
+                    Brush.linearGradient(
+                        listOf(
+                            accentColor.copy(alpha = 0.22f),
+                            MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f)
+                        )
+                    )
+                )
+                .padding(14.dp)
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                modifier = Modifier.fillMaxWidth()
+            ) {
+                Surface(
+                    shape = CircleShape,
+                    color = accentColor.copy(alpha = 0.22f),
+                    modifier = Modifier.size(36.dp)
+                ) {
+                    Icon(
+                        imageVector = icon,
+                        contentDescription = null,
+                        tint = accentColor,
+                        modifier = Modifier.padding(8.dp)
+                    )
+                }
+                Spacer(modifier = Modifier.width(10.dp))
+                Column(modifier = Modifier.weight(1f)) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Surface(
+                            shape = RoundedCornerShape(8.dp),
+                            color = accentColor.copy(alpha = 0.20f)
+                        ) {
+                            Text(
+                                text = priorityLabel,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = accentColor,
+                                modifier = Modifier.padding(horizontal = 7.dp, vertical = 2.dp)
+                            )
+                        }
+                        if (broadcast.versionTag.isNotBlank()) {
+                            Spacer(modifier = Modifier.width(6.dp))
+                            Text(
+                                text = "v${broadcast.versionTag.removePrefix("v")}",
+                                style = MaterialTheme.typography.labelSmall.tabularNums(),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
+                    }
+                    Spacer(modifier = Modifier.height(3.dp))
+                    Text(
+                        text = broadcast.title,
+                        style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = Color.White
+                    )
+                }
+                IconButton(
+                    onClick = onDismiss,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("dismiss_broadcast_banner_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.Close,
+                        contentDescription = copy.broadcastDismissBtn,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(18.dp)
+                    )
+                }
+            }
+
+            if (bodyText.isNotBlank()) {
+                Spacer(modifier = Modifier.height(8.dp))
+                Text(
+                    text = bodyText,
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = Color.White.copy(alpha = 0.92f),
+                    lineHeight = 20.sp,
+                    modifier = Modifier.testTag("in_app_broadcast_banner_message")
+                )
+            }
+
+            Spacer(modifier = Modifier.height(10.dp))
             Row(
                 modifier = Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
             ) {
                 Button(
-                    onClick = onUpdateNow,
+                    onClick = onViewInbox,
                     shape = RoundedCornerShape(14.dp),
                     colors = ButtonDefaults.buttonColors(
-                        containerColor = MaterialTheme.colorScheme.primary,
-                        contentColor = MaterialTheme.colorScheme.onPrimary
+                        containerColor = accentColor,
+                        contentColor = Color.Black
                     ),
                     modifier = Modifier
                         .weight(1f)
-                        .height(48.dp)
-                        .testTag("banner_update_now_btn")
+                        .height(44.dp)
+                        .testTag("broadcast_banner_inbox_btn")
                 ) {
-                    Icon(
-                        imageVector = Icons.Default.SystemUpdate,
-                        contentDescription = null,
-                        modifier = Modifier.size(18.dp)
-                    )
-                    Spacer(modifier = Modifier.width(6.dp))
-                    Text(
-                        text = copy.updateNowBtn,
-                        fontWeight = FontWeight.Bold,
-                        maxLines = 1
-                    )
+                    Text(copy.broadcastViewInboxBtn, fontWeight = FontWeight.Bold, maxLines = 1)
                 }
-
-                if (release.storeUrl.isNotBlank()) {
+                if (AppUpdateManager.isSafeHttpUrl(broadcast.actionUrl)) {
                     OutlinedButton(
-                        onClick = onOpenStore,
+                        onClick = { AppUpdateManager.openExternalUrl(context, broadcast.actionUrl) },
                         shape = RoundedCornerShape(14.dp),
-                        modifier = Modifier
-                            .height(48.dp)
-                            .testTag("banner_open_store_btn")
+                        modifier = Modifier.height(44.dp)
                     ) {
-                        Icon(
-                            imageVector = Icons.Default.Shop,
-                            contentDescription = null,
-                            modifier = Modifier.size(18.dp)
-                        )
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(copy.updateStoreBtn, fontWeight = FontWeight.SemiBold)
+                        Text(copy.notificationsOpenAction, fontWeight = FontWeight.SemiBold, maxLines = 1)
                     }
                 }
             }
@@ -227,8 +393,9 @@ fun NotificationsInboxScreen(
     onMarkRead: (String) -> Unit,
     onMarkAllRead: () -> Unit,
     onUpdateNow: () -> Unit,
-    onOpenStore: () -> Unit,
     onBack: () -> Unit,
+    isAdminUser: Boolean = false,
+    onOpenAdminConsole: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val language = LocalAppLanguage.current
@@ -242,7 +409,7 @@ fun NotificationsInboxScreen(
             UnifiedInboxEntry(
                 id = bc.id,
                 title = bc.title,
-                body = bc.body,
+                body = bc.resolvedBody(),
                 priority = bc.resolvedPriority(),
                 actionUrl = bc.actionUrl,
                 versionTag = bc.versionTag,
@@ -329,6 +496,20 @@ fun NotificationsInboxScreen(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis
                 )
+            }
+            if (isAdminUser) {
+                IconButton(
+                    onClick = onOpenAdminConsole,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("inbox_admin_console_btn")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.AdminPanelSettings,
+                        contentDescription = copy.adminQuickPanelBtn,
+                        tint = MaterialTheme.colorScheme.primary
+                    )
+                }
             }
             if (unreadCount > 0) {
                 TextButton(
@@ -425,34 +606,46 @@ fun NotificationsInboxScreen(
                                 )
                             }
                             Spacer(modifier = Modifier.height(12.dp))
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(8.dp)
-                            ) {
-                                Button(
-                                    onClick = {
-                                        onMarkRead(updateEntryId)
-                                        onUpdateNow()
-                                    },
-                                    shape = RoundedCornerShape(14.dp),
+                            if (updateState.isDownloadingApk) {
+                                LinearProgressIndicator(
+                                    progress = { updateState.downloadProgress.coerceIn(0.02f, 1f) },
+                                    color = MaterialTheme.colorScheme.primary,
+                                    trackColor = Color.White.copy(alpha = 0.16f),
                                     modifier = Modifier
-                                        .weight(1f)
-                                        .height(48.dp)
-                                ) {
-                                    Text(copy.updateNowBtn, fontWeight = FontWeight.Bold)
-                                }
-                                if (availableUpdate.storeUrl.isNotBlank()) {
-                                    OutlinedButton(
-                                        onClick = {
-                                            onMarkRead(updateEntryId)
-                                            onOpenStore()
-                                        },
-                                        shape = RoundedCornerShape(14.dp),
-                                        modifier = Modifier.height(48.dp)
-                                    ) {
-                                        Text(copy.updateStoreBtn, fontWeight = FontWeight.SemiBold)
-                                    }
-                                }
+                                        .fillMaxWidth()
+                                        .height(6.dp)
+                                        .clip(RoundedCornerShape(999.dp))
+                                )
+                                Spacer(modifier = Modifier.height(8.dp))
+                            }
+                            updateState.downloadError?.takeIf { it.isNotBlank() }?.let { err ->
+                                Text(
+                                    text = err,
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.error,
+                                    modifier = Modifier.padding(bottom = 8.dp)
+                                )
+                            }
+                            val pct = (updateState.downloadProgress * 100f).toInt().coerceIn(0, 100)
+                            Button(
+                                onClick = {
+                                    onMarkRead(updateEntryId)
+                                    onUpdateNow()
+                                },
+                                enabled = !updateState.isDownloadingApk,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(48.dp)
+                            ) {
+                                Text(
+                                    text = when {
+                                        updateState.isDownloadingApk -> copy.updateDownloadingProgress(pct)
+                                        !updateState.downloadedApkPath.isNullOrBlank() -> copy.updateInstallNowBtn
+                                        else -> copy.updateNowBtn
+                                    },
+                                    fontWeight = FontWeight.Bold
+                                )
                             }
                         }
                     }
@@ -593,13 +786,17 @@ fun NotificationsInboxScreen(
                                 }
                             }
 
-                            Spacer(modifier = Modifier.height(8.dp))
-                            Text(
-                                text = item.body,
-                                style = MaterialTheme.typography.bodyMedium,
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
-                                lineHeight = 20.sp
-                            )
+                            if (item.body.isNotBlank()) {
+                                Spacer(modifier = Modifier.height(8.dp))
+                                Text(
+                                    text = item.body,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.90f),
+                                    lineHeight = 21.sp,
+                                    maxLines = Int.MAX_VALUE,
+                                    modifier = Modifier.testTag("inbox_item_body_${item.id}")
+                                )
+                            }
 
                             Spacer(modifier = Modifier.height(8.dp))
                             Row(
@@ -641,4 +838,48 @@ fun NotificationsInboxScreen(
             }
         }
     }
+}
+
+@Composable
+fun InstallPermissionDialog(
+    onOpenSettings: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    val language = LocalAppLanguage.current
+    val copy = rememberSocialUpdateCopy(language)
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        icon = {
+            Icon(
+                imageVector = Icons.Default.SystemUpdate,
+                contentDescription = null,
+                tint = MaterialTheme.colorScheme.primary
+            )
+        },
+        title = {
+            Text(
+                text = copy.updateInstallPermissionTitle,
+                fontWeight = FontWeight.Bold
+            )
+        },
+        text = {
+            Text(
+                text = copy.updateInstallPermissionBody,
+                style = MaterialTheme.typography.bodyMedium
+            )
+        },
+        confirmButton = {
+            Button(
+                onClick = onOpenSettings,
+                shape = RoundedCornerShape(12.dp)
+            ) {
+                Text(copy.updateGrantInstallPermissionBtn, fontWeight = FontWeight.Bold)
+            }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) {
+                Text(copy.broadcastDismissBtn)
+            }
+        }
+    )
 }

@@ -82,6 +82,7 @@ import com.example.auth.AuthState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.lerp
@@ -112,6 +113,7 @@ import com.example.ui.components.LyricCardModal
 import com.example.ui.components.MiniPlayer
 import com.example.ui.components.NotificationsInboxScreen
 import com.example.ui.screens.AdminConsoleScreen
+import com.example.ui.screens.ArtistProfileScreen
 import com.example.ui.screens.DownloadsScreen
 import com.example.ui.screens.FollowsScreen
 import com.example.ui.screens.HomeScreen
@@ -122,9 +124,11 @@ import com.example.ui.screens.NowPlayingScreen
 import com.example.ui.screens.PlaylistDetailScreen
 import com.example.ui.screens.SearchScreen
 import com.example.ui.screens.SettingsScreen
+import com.example.ui.screens.SharedPlaylistDetailScreen
 import com.example.ui.screens.StatsScreen
 import com.example.ui.screens.SpotifyPlaylistImportScreen
 import com.example.ui.screens.StorageScreen
+import com.example.ui.screens.UserProfileScreen
 import com.example.ui.theme.TunifyTheme
 import com.example.util.AppLanguage
 import com.example.util.AppStrings
@@ -153,6 +157,9 @@ private sealed class OverlayRoute {
     data object NotificationsInbox : OverlayRoute()
     data object AdminConsole : OverlayRoute()
     data class PlaylistDetail(val playlist: Playlist) : OverlayRoute()
+    data class UserProfile(val uid: String) : OverlayRoute()
+    data class SharedPlaylistDetail(val playlistId: String, val openInviteOnStart: Boolean = false) : OverlayRoute()
+    data class ArtistProfile(val artistName: String, val initialAvatarUrl: String = "") : OverlayRoute()
 }
 
 class MainActivity : ComponentActivity() {
@@ -226,6 +233,10 @@ fun TunifyAppRoot(
     val deletedSongsCount by viewModel.deletedSongsCount.collectAsStateWithLifecycle()
     val availableAudioDevices by viewModel.availableAudioDevices.collectAsStateWithLifecycle()
     val currentAudioDevice by viewModel.currentAudioDevice.collectAsStateWithLifecycle()
+    val currentArtistSpotlight by viewModel.currentArtistSpotlight.collectAsStateWithLifecycle()
+    val sleepTimerRemainingMs by viewModel.sleepTimerRemainingMs.collectAsStateWithLifecycle()
+    val sleepTimerEndOfTrack by viewModel.sleepTimerEndOfTrack.collectAsStateWithLifecycle()
+    val blurredLyricsBackdrop by viewModel.blurredLyricsBackdrop.collectAsStateWithLifecycle()
 
     val ytSearchResults by viewModel.ytSearchResults.collectAsStateWithLifecycle()
     val isSearchingYt by viewModel.isSearchingYt.collectAsStateWithLifecycle()
@@ -249,10 +260,15 @@ fun TunifyAppRoot(
 
     val updateState by viewModel.updateState.collectAsStateWithLifecycle()
     val broadcasts by viewModel.broadcasts.collectAsStateWithLifecycle()
+    val bannerBroadcast by viewModel.bannerBroadcast.collectAsStateWithLifecycle()
     val localPushAlerts by viewModel.localPushAlerts.collectAsStateWithLifecycle()
     val readNotificationIds by viewModel.readNotificationIds.collectAsStateWithLifecycle()
     val unreadNotificationCount by viewModel.unreadNotificationCount.collectAsStateWithLifecycle()
     val friendsState by viewModel.friendsState.collectAsStateWithLifecycle()
+    val sharedPlaylists by viewModel.sharedPlaylists.collectAsStateWithLifecycle()
+    val activeSharedPlaylist by viewModel.activeSharedPlaylist.collectAsStateWithLifecycle()
+    val userProfileDetails by viewModel.userProfileDetails.collectAsStateWithLifecycle()
+    val artistProfileState by viewModel.artistProfileState.collectAsStateWithLifecycle()
     val isAdminUser by viewModel.isAdminUser.collectAsStateWithLifecycle()
     val adminActionMessage by viewModel.adminActionMessage.collectAsStateWithLifecycle()
     val isAdminBusy by viewModel.isAdminBusy.collectAsStateWithLifecycle()
@@ -421,8 +437,33 @@ fun TunifyAppRoot(
                 when {
                     lyricCardTargetSong != null -> lyricCardTargetSong = null
                     showNowPlaying -> showNowPlaying = false
-                    overlayRoute != OverlayRoute.None -> overlayRoute = OverlayRoute.None
+                    overlayRoute != OverlayRoute.None -> {
+                        if (overlayRoute is OverlayRoute.UserProfile) viewModel.closeUserProfile()
+                        if (overlayRoute is OverlayRoute.SharedPlaylistDetail) viewModel.closeSharedPlaylist()
+                        if (overlayRoute is OverlayRoute.ArtistProfile) viewModel.closeArtistProfile()
+                        overlayRoute = OverlayRoute.None
+                    }
                     currentTab != MainTab.HOME -> currentTab = MainTab.HOME
+                }
+            }
+
+            LaunchedEffect(overlayRoute) {
+                if (overlayRoute !is OverlayRoute.UserProfile && userProfileDetails != null) {
+                    viewModel.closeUserProfile()
+                }
+                if (overlayRoute !is OverlayRoute.SharedPlaylistDetail && activeSharedPlaylist != null) {
+                    viewModel.closeSharedPlaylist()
+                }
+                if (overlayRoute !is OverlayRoute.ArtistProfile && artistProfileState != null) {
+                    viewModel.closeArtistProfile()
+                }
+            }
+
+            val openArtistProfile: (String, String) -> Unit = { name, avatar ->
+                if (name.isNotBlank() && !ArtistNormalizer.isUnknownArtist(name)) {
+                    showNowPlaying = false
+                    viewModel.openArtistProfile(name, avatar)
+                    overlayRoute = OverlayRoute.ArtistProfile(name, avatar)
                 }
             }
 
@@ -444,13 +485,15 @@ fun TunifyAppRoot(
             val upperMidWash = lerp(baseSurface, animatedBackdropPrimary, 0.36f)
             val midWash = lerp(baseSurface, animatedBackdropSecondary, 0.28f)
             val lowerWash = lerp(baseSurface, animatedBackdropPrimary, 0.12f)
+            val radialOneCenterColor = animatedBackdropPrimary.copy(alpha = if (hasActiveTrack) 0.28f else 0.0f)
+            val radialOneMidColor = animatedBackdropSecondary.copy(alpha = if (hasActiveTrack) 0.14f else 0.0f)
+            val radialTwoColor = animatedBackdropSecondary.copy(alpha = if (hasActiveTrack) 0.20f else 0.0f)
 
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(baseSurface)
-                    .background(
-                        Brush.verticalGradient(
+                    .drawWithCache {
+                        val verticalWash = Brush.verticalGradient(
                             colorStops = arrayOf(
                                 0.0f to topWash,
                                 0.22f to upperMidWash,
@@ -459,28 +502,25 @@ fun TunifyAppRoot(
                                 1.0f to baseSurface
                             )
                         )
-                    )
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                animatedBackdropPrimary.copy(alpha = if (hasActiveTrack) 0.28f else 0.0f),
-                                animatedBackdropSecondary.copy(alpha = if (hasActiveTrack) 0.14f else 0.0f),
-                                Color.Transparent
-                            ),
-                            center = androidx.compose.ui.geometry.Offset(220f, 180f),
-                            radius = 1250f
+                        val radialOne = Brush.radialGradient(
+                            colors = listOf(radialOneCenterColor, radialOneMidColor, Color.Transparent),
+                            center = androidx.compose.ui.geometry.Offset(size.width * 0.20f, size.height * 0.11f),
+                            radius = (size.maxDimension * 0.68f).coerceAtLeast(1f)
                         )
-                    )
-                    .background(
-                        Brush.radialGradient(
-                            colors = listOf(
-                                animatedBackdropSecondary.copy(alpha = if (hasActiveTrack) 0.20f else 0.0f),
-                                Color.Transparent
-                            ),
-                            center = androidx.compose.ui.geometry.Offset(920f, 520f),
-                            radius = 1050f
+                        val radialTwo = Brush.radialGradient(
+                            colors = listOf(radialTwoColor, Color.Transparent),
+                            center = androidx.compose.ui.geometry.Offset(size.width * 0.85f, size.height * 0.30f),
+                            radius = (size.maxDimension * 0.55f).coerceAtLeast(1f)
                         )
-                    )
+                        onDrawBehind {
+                            drawRect(color = baseSurface)
+                            drawRect(brush = verticalWash)
+                            if (hasActiveTrack) {
+                                drawRect(brush = radialOne)
+                                drawRect(brush = radialTwo)
+                            }
+                        }
+                    }
             ) {
                 Scaffold(
                     containerColor = Color.Transparent,
@@ -493,6 +533,7 @@ fun TunifyAppRoot(
                                 MiniPlayer(
                                     playerState = playerState,
                                     palette = activeAmbientPalette,
+                                    playbackPositionMsFlow = viewModel.playbackPositionMs,
                                     onPlayPauseClick = { viewModel.togglePlayPause() },
                                     onNextClick = { viewModel.next() },
                                     onPreviousClick = { viewModel.previous() },
@@ -584,7 +625,8 @@ fun TunifyAppRoot(
                                         }
                                     },
                                     onResetImport = { viewModel.resetSpotifyBatchImport() },
-                                    onBack = { overlayRoute = OverlayRoute.None }
+                                    onBack = { overlayRoute = OverlayRoute.None },
+                                    trackProgressFlow = viewModel.spotifyTrackProgress
                                 )
                             }
 
@@ -629,8 +671,13 @@ fun TunifyAppRoot(
                                             }
                                         }
                                     },
-                                    onOpenStore = { viewModel.openStoreForUpdate() },
-                                    onBack = { overlayRoute = OverlayRoute.None }
+                                    onBack = { overlayRoute = OverlayRoute.None },
+                                    isAdminUser = isAdminUser,
+                                    onOpenAdminConsole = {
+                                        if (isAdminUser) {
+                                            overlayRoute = OverlayRoute.AdminConsole
+                                        }
+                                    }
                                 )
                             }
 
@@ -648,6 +695,15 @@ fun TunifyAppRoot(
                                     onPublishRelease = { draft, onSuccess ->
                                         viewModel.publishAdminRelease(draft, onSuccess)
                                     },
+                                    onDeleteReleaseConfig = {
+                                        viewModel.deleteAdminReleaseConfig()
+                                    },
+                                    onFetchGitHubRelease = { repo, cb ->
+                                        viewModel.fetchLatestGitHubReleaseForAdmin(repo, cb)
+                                    },
+                                    onClearActiveUpdateAlert = {
+                                        viewModel.clearActiveUpdateAnnouncement()
+                                    },
                                     onClearMessage = { viewModel.clearAdminMessage() },
                                     onBack = { overlayRoute = OverlayRoute.None }
                                 )
@@ -661,8 +717,10 @@ fun TunifyAppRoot(
                                     playlist = route.playlist,
                                     playlistSongsFlow = playlistSongsFlow,
                                     playerState = playerState,
+                                    ownerDisplayName = userProfile.displayName,
                                     onBack = { overlayRoute = OverlayRoute.None },
                                     onPlaySong = { song, queue -> viewModel.playSong(song, queue) },
+                                    onTogglePlayPause = { viewModel.togglePlayPause() },
                                     onRemoveSong = { songId -> viewModel.removeSongFromPlaylist(route.playlist.id, songId) },
                                     onDeletePlaylist = {
                                         viewModel.deletePlaylist(route.playlist.id)
@@ -671,9 +729,208 @@ fun TunifyAppRoot(
                                     onToggleFavorite = { viewModel.toggleFavorite(it) },
                                     onAddToPlaylist = { songForPlaylistDialog = it },
                                     onDownloadSong = { song -> viewModel.downloadSong(song) },
+                                    onDownloadAllSongs = { list ->
+                                        val count = viewModel.downloadAllSongs(list)
+                                        uiScope.launch {
+                                            val msg = if (appLanguage == AppLanguage.ARABIC) {
+                                                if (count > 0) "بدأ تحميل $count أغنية..." else "كل الأغاني محملة بالفعل"
+                                            } else {
+                                                if (count > 0) "Downloading $count tracks..." else "All tracks are already downloaded"
+                                            }
+                                            snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                                        }
+                                    },
+                                    onShareAndInviteFriends = { pl, plSongs ->
+                                        viewModel.promoteOrSharePlaylist(pl, plSongs) { res ->
+                                            res.onSuccess { sp ->
+                                                viewModel.openSharedPlaylist(sp.id)
+                                                overlayRoute = OverlayRoute.SharedPlaylistDetail(sp.id, openInviteOnStart = true)
+                                            }.onFailure { err ->
+                                                uiScope.launch {
+                                                    snackbarHostState.showSnackbar(
+                                                        err.localizedMessage ?: "Failed to share playlist",
+                                                        duration = SnackbarDuration.Short
+                                                    )
+                                                }
+                                            }
+                                        }
+                                    },
                                     followedArtists = followedArtists,
                                     onToggleFollowArtist = { name, avatar, genre ->
                                         viewModel.toggleFollowArtist(name, avatar, genre)
+                                    }
+                                )
+                            }
+
+                            is OverlayRoute.UserProfile -> {
+                                val profileState = userProfileDetails ?: com.example.model.UserProfileDetailsState(
+                                    targetUid = route.uid,
+                                    isOwnProfile = route.uid == userProfile.id,
+                                    isLoading = true
+                                )
+                                UserProfileScreen(
+                                    state = profileState,
+                                    onBack = {
+                                        viewModel.closeUserProfile()
+                                        overlayRoute = OverlayRoute.None
+                                    },
+                                    onSaveOwnProfile = { name, handle, avatar, onRes ->
+                                        viewModel.saveOwnProfileEdits(name, handle, avatar, onRes)
+                                    },
+                                    onPlayTopTrack = { title, artist, coverUrl ->
+                                        viewModel.playTrackByMetadata(title, artist, coverUrl)
+                                    },
+                                    onOpenSharedPlaylist = { sp ->
+                                        viewModel.closeUserProfile()
+                                        viewModel.openSharedPlaylist(sp.id)
+                                        overlayRoute = OverlayRoute.SharedPlaylistDetail(sp.id)
+                                    }
+                                )
+                            }
+
+                            is OverlayRoute.SharedPlaylistDetail -> {
+                                val resolvedShared = activeSharedPlaylist
+                                    ?: sharedPlaylists.firstOrNull { it.id == route.playlistId }
+                                var openInviteTrigger by remember(route.playlistId, route.openInviteOnStart) {
+                                    mutableStateOf(route.openInviteOnStart)
+                                }
+                                if (resolvedShared == null) {
+                                    BackHandler {
+                                        viewModel.closeSharedPlaylist()
+                                        overlayRoute = OverlayRoute.None
+                                    }
+                                    Box(
+                                        modifier = Modifier.fillMaxSize(),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        CircularProgressIndicator(color = MaterialTheme.colorScheme.primary)
+                                    }
+                                } else {
+                                    SharedPlaylistDetailScreen(
+                                        sharedPlaylist = resolvedShared,
+                                        myUid = userProfile.id,
+                                        librarySongs = allSongs,
+                                        friends = friendsState.friends,
+                                        playerState = playerState,
+                                        openInviteImmediately = openInviteTrigger,
+                                        onConsumeInviteTrigger = { openInviteTrigger = false },
+                                        onBack = {
+                                            viewModel.closeSharedPlaylist()
+                                            overlayRoute = OverlayRoute.None
+                                        },
+                                        onPlaySong = { song, queue -> viewModel.playSong(song, queue) },
+                                        onTogglePlayPause = { viewModel.togglePlayPause() },
+                                        onDownloadSong = { song -> viewModel.downloadSong(song) },
+                                        onDownloadAllSongs = { list ->
+                                            val count = viewModel.downloadAllSongs(list)
+                                            uiScope.launch {
+                                                val msg = if (appLanguage == AppLanguage.ARABIC) {
+                                                    if (count > 0) "بدأ تحميل $count أغنية..." else "كل الأغاني محملة بالفعل"
+                                                } else {
+                                                    if (count > 0) "Downloading $count tracks..." else "All tracks are already downloaded"
+                                                }
+                                                snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                                            }
+                                        },
+                                        onInviteFriend = { friend ->
+                                            viewModel.inviteFriendToSharedPlaylist(resolvedShared.id, friend) { res ->
+                                                uiScope.launch {
+                                                    val msg = if (res.isSuccess) {
+                                                        if (appLanguage == AppLanguage.ARABIC) "تمت إضافة ${friend.displayName} إلى البلايليست" else "Added ${friend.displayName} to playlist"
+                                                    } else {
+                                                        res.exceptionOrNull()?.localizedMessage ?: "Invite failed"
+                                                    }
+                                                    snackbarHostState.showSnackbar(msg, duration = SnackbarDuration.Short)
+                                                }
+                                            }
+                                        },
+                                        onAddTrack = { song ->
+                                            viewModel.addSongToSharedPlaylist(resolvedShared.id, song) { res ->
+                                                res.onFailure { err ->
+                                                    uiScope.launch {
+                                                        snackbarHostState.showSnackbar(
+                                                            err.localizedMessage ?: "Failed to add track",
+                                                            duration = SnackbarDuration.Short
+                                                        )
+                                                    }
+                                                }
+                                            }
+                                        },
+                                        onRemoveTrack = { trackId ->
+                                            viewModel.removeTrackFromSharedPlaylist(resolvedShared.id, trackId)
+                                        },
+                                        onMoveTrack = { fromIdx, toIdx ->
+                                            viewModel.moveTrackInSharedPlaylist(resolvedShared.id, fromIdx, toIdx)
+                                        },
+                                        onDeleteOrLeavePlaylist = {
+                                            viewModel.deleteOrLeaveSharedPlaylist(resolvedShared.id) {
+                                                viewModel.closeSharedPlaylist()
+                                                overlayRoute = OverlayRoute.None
+                                            }
+                                        }
+                                    )
+                                }
+                            }
+
+                            is OverlayRoute.ArtistProfile -> {
+                                val resolvedState = artistProfileState ?: MusicViewModel.ArtistProfileUiState(
+                                    artistName = route.artistName,
+                                    avatarUrl = route.initialAvatarUrl,
+                                    isLoading = true
+                                )
+                                val resolvedName = resolvedState.artistName.ifBlank { route.artistName }
+                                val isArtistFollowed = remember(followedArtists, resolvedName) {
+                                    followedArtists.any { ArtistNormalizer.isSameArtist(it.artistName, resolvedName) }
+                                }
+                                val avatarForFollow = resolvedState.avatarUrl.ifBlank { route.initialAvatarUrl }
+                                ArtistProfileScreen(
+                                    state = resolvedState.copy(artistName = resolvedName),
+                                    allSongs = allSongs,
+                                    playerState = playerState,
+                                    downloadTasks = downloadTasks,
+                                    isFollowed = isArtistFollowed,
+                                    onBack = {
+                                        viewModel.closeArtistProfile()
+                                        overlayRoute = OverlayRoute.None
+                                    },
+                                    onToggleFollow = {
+                                        viewModel.toggleFollowArtist(resolvedName, avatarForFollow)
+                                    },
+                                    onPlayTopTracks = {
+                                        viewModel.playArtistQueue(
+                                            tracks = resolvedState.popularTracks,
+                                            localSongs = resolvedState.localSongs,
+                                            artistName = resolvedName,
+                                            startIndex = 0,
+                                            shuffle = false
+                                        )
+                                    },
+                                    onShufflePlay = {
+                                        val queue = resolvedState.popularTracks.ifEmpty { resolvedState.latestReleases }
+                                        viewModel.playArtistQueue(
+                                            tracks = queue,
+                                            localSongs = resolvedState.localSongs,
+                                            artistName = resolvedName,
+                                            startIndex = 0,
+                                            shuffle = true
+                                        )
+                                    },
+                                    onPlayTrack = { _, queueTracks, index ->
+                                        viewModel.playArtistQueue(
+                                            tracks = queueTracks,
+                                            localSongs = resolvedState.localSongs,
+                                            artistName = resolvedName,
+                                            startIndex = index,
+                                            shuffle = false
+                                        )
+                                    },
+                                    onPlayLocalSong = { song, queue -> viewModel.playSong(song, queue) },
+                                    onDownloadTrack = { track -> viewModel.downloadYouTubeResult(track) },
+                                    onToggleFavoriteTrack = { track ->
+                                        viewModel.toggleFavoriteForSearchResult(track, resolvedName)
+                                    },
+                                    onAddTrackToPlaylist = { track ->
+                                        songForPlaylistDialog = viewModel.createPlaylistSongPlaceholder(track, resolvedName)
                                     }
                                 )
                             }
@@ -709,11 +966,16 @@ fun TunifyAppRoot(
                                             onOpenStats = { overlayRoute = OverlayRoute.Stats },
                                             unreadNotificationCount = unreadNotificationCount,
                                             updateBannerRelease = updateState.updateAvailable?.takeIf { !updateState.isDismissedForSession },
+                                            bannerBroadcast = bannerBroadcast,
                                             onOpenNotifications = { overlayRoute = OverlayRoute.NotificationsInbox },
                                             onOpenFriends = {
                                                 followsInitialTab = 2
                                                 currentTab = MainTab.FOLLOWS
                                             },
+                                            updateDownloading = updateState.isDownloadingApk,
+                                            updateDownloadProgress = updateState.downloadProgress,
+                                            hasDownloadedApk = !updateState.downloadedApkPath.isNullOrBlank(),
+                                            updateDownloadError = updateState.downloadError,
                                             onUpdateNow = {
                                                 viewModel.triggerUpdateDownload { msg ->
                                                     uiScope.launch {
@@ -724,12 +986,13 @@ fun TunifyAppRoot(
                                                     }
                                                 }
                                             },
-                                            onOpenUpdateStore = { viewModel.openStoreForUpdate() },
                                             onDismissUpdateBanner = { viewModel.dismissUpdateBanner() },
+                                            onDismissBroadcastBanner = { id -> viewModel.dismissBroadcastBanner(id) },
                                             followedArtists = followedArtists,
                                             onToggleFollowArtist = { name, avatar, genre ->
                                                 viewModel.toggleFollowArtist(name, avatar, genre)
-                                            }
+                                            },
+                                            onOpenArtistProfile = openArtistProfile
                                         )
                                     }
 
@@ -769,7 +1032,8 @@ fun TunifyAppRoot(
                                             followedArtists = followedArtists,
                                             onToggleFollowArtist = { name, avatar, genre ->
                                                 viewModel.toggleFollowArtist(name, avatar, genre)
-                                            }
+                                            },
+                                            onOpenArtistProfile = openArtistProfile
                                         )
                                     }
 
@@ -806,12 +1070,18 @@ fun TunifyAppRoot(
                                             onFriendSearchQueryChange = { q -> viewModel.updateFriendSearchQuery(q) },
                                             onSearchFriends = { viewModel.searchFriends() },
                                             onSendFriendRequest = { target -> viewModel.sendFriendRequest(target) },
+                                            onAddFriendDirectly = { target -> viewModel.addFriendDirectly(target) },
                                             onAcceptFriendRequest = { req -> viewModel.acceptFriendRequest(req) },
                                             onDeclineOrCancelFriendRequest = { reqId -> viewModel.declineOrCancelFriendRequest(reqId) },
                                             onRemoveFriend = { fUid -> viewModel.removeFriend(fUid) },
                                             onToggleShareListeningStatus = { enabled -> viewModel.setShareListeningStatus(enabled) },
                                             onUpdateFriendHandle = { handle -> viewModel.updateMyHandle(handle) },
-                                            onClearFriendFeedback = { viewModel.clearFriendFeedback() }
+                                            onClearFriendFeedback = { viewModel.clearFriendFeedback() },
+                                            onOpenUserProfile = { uid ->
+                                                viewModel.openUserProfile(uid)
+                                                overlayRoute = OverlayRoute.UserProfile(uid)
+                                            },
+                                            onOpenArtistProfile = openArtistProfile
                                         )
                                     }
 
@@ -837,7 +1107,22 @@ fun TunifyAppRoot(
                                             followedArtists = followedArtists,
                                             onToggleFollowArtist = { name, avatar, genre ->
                                                 viewModel.toggleFollowArtist(name, avatar, genre)
-                                            }
+                                            },
+                                            sharedPlaylists = sharedPlaylists,
+                                            onOpenSharedPlaylist = { sp ->
+                                                viewModel.openSharedPlaylist(sp.id)
+                                                overlayRoute = OverlayRoute.SharedPlaylistDetail(sp.id)
+                                            },
+                                            onJoinSharedPlaylistByCode = { code, cb ->
+                                                viewModel.joinSharedPlaylistByCode(code) { res ->
+                                                    res.onSuccess { sp ->
+                                                        viewModel.openSharedPlaylist(sp.id)
+                                                        overlayRoute = OverlayRoute.SharedPlaylistDetail(sp.id)
+                                                    }
+                                                    cb(res)
+                                                }
+                                            },
+                                            onOpenArtistProfile = openArtistProfile
                                         )
                                     }
 
@@ -859,7 +1144,8 @@ fun TunifyAppRoot(
                                             followedArtists = followedArtists,
                                             onToggleFollowArtist = { name, avatar, genre ->
                                                 viewModel.toggleFollowArtist(name, avatar, genre)
-                                            }
+                                            },
+                                            onOpenArtistProfile = openArtistProfile
                                         )
                                     }
 
@@ -881,6 +1167,8 @@ fun TunifyAppRoot(
                                             onScanStorage = { viewModel.scanDeviceStorageForAudio(force = true) },
                                             crossfadeSeconds = playerState.crossfadeSeconds,
                                             onChangeCrossfadeSeconds = { sec -> viewModel.setCrossfadeSeconds(sec) },
+                                            blurredLyricsBackdrop = blurredLyricsBackdrop,
+                                            onToggleBlurredLyricsBackdrop = { enabled -> viewModel.setBlurredLyricsBackdrop(enabled) },
                                             currentSong = playerState.currentSong,
                                             isPlaying = playerState.isPlaying,
                                             isClearingCloudLibrary = isClearingCloudLibrary,
@@ -910,12 +1198,15 @@ fun TunifyAppRoot(
                                                     }
                                                 }
                                             },
-                                            onOpenUpdateStore = { viewModel.openStoreForUpdate() },
                                             onOpenNotifications = { overlayRoute = OverlayRoute.NotificationsInbox },
                                             onOpenAdminConsole = {
                                                 if (isAdminUser) {
                                                     overlayRoute = OverlayRoute.AdminConsole
                                                 }
+                                            },
+                                            onOpenMyProfile = {
+                                                viewModel.openUserProfile(userProfile.id)
+                                                overlayRoute = OverlayRoute.UserProfile(userProfile.id)
                                             }
                                         )
                                     }
@@ -935,11 +1226,17 @@ fun TunifyAppRoot(
                     val isArtistFollowed = remember(followedArtists, currentSongArtist) {
                         followedArtists.any { ArtistNormalizer.isSameArtist(it.artistName, currentSongArtist) }
                     }
+                    val artistLibrarySongCount = remember(allSongs, currentSongArtist) {
+                        allSongs.count { ArtistNormalizer.isSameArtist(it.artist, currentSongArtist) }
+                    }
                     NowPlayingScreen(
                         playerState = playerState,
                         lyricsState = lyricsState,
                         palette = activeAmbientPalette,
+                        playbackPositionMsFlow = viewModel.playbackPositionMs,
                         isArtistFollowed = isArtistFollowed,
+                        artistSpotlight = currentArtistSpotlight,
+                        artistLibrarySongCount = artistLibrarySongCount,
                         isFloatingWidgetActive = showFloatingWidget,
                         currentAudioDevice = currentAudioDevice,
                         onAudioOutputClick = {
@@ -966,6 +1263,13 @@ fun TunifyAppRoot(
                         onSelectFxMode = { mode -> viewModel.setAudioFxMode(mode) },
                         onReverbIntensityChange = { level -> viewModel.setReverbIntensity(level) },
                         onCrossfadeChange = { sec -> viewModel.setCrossfadeSeconds(sec) },
+                        onToggleBassClarity = { enabled -> viewModel.setBassClarityBoost(enabled) },
+                        sleepTimerRemainingMs = sleepTimerRemainingMs,
+                        sleepTimerEndOfTrack = sleepTimerEndOfTrack,
+                        onSetSleepTimerMinutes = { mins -> viewModel.setSleepTimerMinutes(mins) },
+                        onSetSleepTimerEndOfTrack = { viewModel.setSleepTimerEndOfTrack() },
+                        useBlurredLyricsBackdrop = blurredLyricsBackdrop,
+                        onToggleBlurredLyricsBackdrop = { enabled -> viewModel.setBlurredLyricsBackdrop(enabled) },
                         onOpenLyricCard = { song -> lyricCardTargetSong = song },
                         onToggleFloatingWidget = {
                             showFloatingWidget = !showFloatingWidget
@@ -979,7 +1283,8 @@ fun TunifyAppRoot(
                         onApplyCandidate = { cand -> viewModel.applyLyricsCandidate(cand) },
                         onSaveCustomLyrics = { raw -> viewModel.saveCustomLyrics(raw) },
                         onImportLyricsFromUrl = { url -> viewModel.importLyricsFromUrl(url) },
-                        onClearLyrics = { viewModel.clearLyrics() }
+                        onClearLyrics = { viewModel.clearLyrics() },
+                        onOpenArtistProfile = openArtistProfile
                     )
                 }
 
@@ -989,6 +1294,7 @@ fun TunifyAppRoot(
                         playerState = playerState,
                         palette = activeAmbientPalette,
                         language = appLanguage,
+                        playbackPositionMsFlow = viewModel.playbackPositionMs,
                         onTogglePlayPause = { viewModel.togglePlayPause() },
                         onNext = { viewModel.next() },
                         onPrevious = { viewModel.previous() },
@@ -1042,7 +1348,7 @@ fun TunifyAppRoot(
                         playlists = playlists,
                         onAddToPlaylist = { playlistId ->
                             playlistId.toLongOrNull()?.let { id ->
-                                viewModel.addSongToPlaylist(id, pendingSong.id)
+                                viewModel.addSongToPlaylist(id, pendingSong)
                             }
                             songForPlaylistDialog = null
                         },
@@ -1050,6 +1356,32 @@ fun TunifyAppRoot(
                             viewModel.createPlaylist(name)
                         },
                         onDismiss = { songForPlaylistDialog = null }
+                    )
+                }
+
+                // Auto-resume APK installation when returning from System Unknown App Sources settings
+                val lifecycleOwner = androidx.lifecycle.compose.LocalLifecycleOwner.current
+                androidx.compose.runtime.DisposableEffect(lifecycleOwner, updateState.needsInstallPermission) {
+                    val observer = androidx.lifecycle.LifecycleEventObserver { _, event ->
+                        if (event == androidx.lifecycle.Lifecycle.Event.ON_RESUME && updateState.needsInstallPermission) {
+                            viewModel.resumePendingApkInstall { msg ->
+                                uiScope.launch {
+                                    snackbarHostState.showSnackbar(
+                                        message = msg,
+                                        duration = SnackbarDuration.Short
+                                    )
+                                }
+                            }
+                        }
+                    }
+                    lifecycleOwner.lifecycle.addObserver(observer)
+                    onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+                }
+
+                if (updateState.needsInstallPermission) {
+                    com.example.ui.components.InstallPermissionDialog(
+                        onOpenSettings = { viewModel.openInstallPermissionSettings() },
+                        onDismiss = { viewModel.dismissInstallPermissionPrompt() }
                     )
                 }
             }

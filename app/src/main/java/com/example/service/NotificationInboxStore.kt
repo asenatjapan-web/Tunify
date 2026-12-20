@@ -76,7 +76,10 @@ class NotificationInboxStore(context: Context) {
                     val obj = array.optJSONObject(i) ?: continue
                     val id = obj.optString("id", "").trim()
                     val title = obj.optString("title", "").trim()
-                    val body = obj.optString("body", "").trim()
+                    val body = listOf("message", "body", "text", "content", "description")
+                        .map { obj.optString(it, "").trim() }
+                        .firstOrNull { it.isNotBlank() }
+                        .orEmpty()
                     if (id.isNotBlank() && (title.isNotBlank() || body.isNotBlank())) {
                         add(
                             LocalPushAlert(
@@ -106,6 +109,7 @@ class NotificationInboxStore(context: Context) {
                 JSONObject().apply {
                     put("id", item.id)
                     put("title", item.title)
+                    put("message", item.body)
                     put("body", item.body)
                     put("priority", item.priority)
                     put("actionUrl", item.actionUrl)

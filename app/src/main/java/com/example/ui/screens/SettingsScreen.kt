@@ -27,6 +27,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.KeyboardArrowRight
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.AdminPanelSettings
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.CloudOff
 import androidx.compose.material.icons.filled.Edit
@@ -122,6 +123,8 @@ fun SettingsScreen(
     onScanStorage: () -> Unit,
     crossfadeSeconds: Int = 3,
     onChangeCrossfadeSeconds: (Int) -> Unit = {},
+    blurredLyricsBackdrop: Boolean = false,
+    onToggleBlurredLyricsBackdrop: (Boolean) -> Unit = {},
     currentSong: Song? = null,
     isPlaying: Boolean = false,
     isClearingCloudLibrary: Boolean = false,
@@ -131,9 +134,9 @@ fun SettingsScreen(
     isAdminUser: Boolean = false,
     onCheckForUpdates: (String?) -> Unit = {},
     onUpdateNow: () -> Unit = {},
-    onOpenUpdateStore: () -> Unit = {},
     onOpenNotifications: () -> Unit = {},
     onOpenAdminConsole: () -> Unit = {},
+    onOpenMyProfile: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -299,26 +302,55 @@ fun SettingsScreen(
                     Spacer(modifier = Modifier.height(14.dp))
 
                     if (userProfile.isSignedIn) {
-                        OutlinedButton(
-                            onClick = onSignOut,
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(46.dp)
-                                .testTag("settings_sign_out_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(
-                                imageVector = Icons.AutoMirrored.Filled.Logout,
-                                contentDescription = null,
-                                tint = MaterialTheme.colorScheme.primary,
-                                modifier = Modifier.size(18.dp)
-                            )
-                            Spacer(modifier = Modifier.width(8.dp))
-                            Text(
-                                text = strings.signOut,
-                                color = MaterialTheme.colorScheme.primary,
-                                fontWeight = FontWeight.Bold
-                            )
+                            Button(
+                                onClick = onOpenMyProfile,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_view_profile_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.Person,
+                                    contentDescription = null,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = socialCopy.profileViewBtn,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = onSignOut,
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("settings_sign_out_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.AutoMirrored.Filled.Logout,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = strings.signOut,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
                         }
                     } else {
                         Button(
@@ -559,6 +591,13 @@ fun SettingsScreen(
                             gaplessPlayback = it
                             prefs.edit().putBoolean("gapless_playback", it).apply()
                         }
+                    )
+                    SettingsSwitchRow(
+                        icon = Icons.Default.AutoAwesome,
+                        title = upgradeCopy.lyricsBlurredBackdropTitle,
+                        subtitle = upgradeCopy.lyricsBlurredBackdropDesc,
+                        checked = blurredLyricsBackdrop,
+                        onCheckedChange = onToggleBlurredLyricsBackdrop
                     )
                     HorizontalDivider(
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 4.dp),
@@ -1264,31 +1303,42 @@ fun SettingsScreen(
                     }
 
                     if (available != null) {
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            Button(
-                                onClick = onUpdateNow,
-                                shape = RoundedCornerShape(14.dp),
+                        if (updateState.isDownloadingApk) {
+                            androidx.compose.material3.LinearProgressIndicator(
+                                progress = { updateState.downloadProgress.coerceIn(0.02f, 1f) },
+                                color = MaterialTheme.colorScheme.primary,
+                                trackColor = Color.White.copy(alpha = 0.14f),
                                 modifier = Modifier
-                                    .weight(1f)
-                                    .height(48.dp)
-                                    .testTag("settings_update_now_btn")
-                            ) {
-                                Text(socialCopy.updateNowBtn, fontWeight = FontWeight.Bold)
-                            }
-                            if (available.storeUrl.isNotBlank()) {
-                                OutlinedButton(
-                                    onClick = onOpenUpdateStore,
-                                    shape = RoundedCornerShape(14.dp),
-                                    modifier = Modifier
-                                        .height(48.dp)
-                                        .testTag("settings_open_store_btn")
-                                ) {
-                                    Text(socialCopy.updateStoreBtn, fontWeight = FontWeight.SemiBold)
-                                }
-                            }
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(999.dp))
+                            )
+                        }
+                        updateState.downloadError?.takeIf { it.isNotBlank() }?.let { dlErr ->
+                            Text(
+                                text = dlErr,
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.error
+                            )
+                        }
+                        val dlPct = (updateState.downloadProgress * 100f).toInt().coerceIn(0, 100)
+                        Button(
+                            onClick = onUpdateNow,
+                            enabled = !updateState.isDownloadingApk,
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(48.dp)
+                                .testTag("settings_update_now_btn")
+                        ) {
+                            Text(
+                                text = when {
+                                    updateState.isDownloadingApk -> socialCopy.updateDownloadingProgress(dlPct)
+                                    !updateState.downloadedApkPath.isNullOrBlank() -> socialCopy.updateInstallNowBtn
+                                    else -> socialCopy.updateNowBtn
+                                },
+                                fontWeight = FontWeight.Bold
+                            )
                         }
                     } else {
                         Button(

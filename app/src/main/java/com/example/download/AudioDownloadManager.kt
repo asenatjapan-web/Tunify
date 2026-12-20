@@ -133,7 +133,8 @@ class AudioDownloadManager(
         expectedDurationMs: Long = 0L,
         expectedCoverUri: String? = null,
         onStatusUpdate: ((String) -> Unit)? = null,
-        onProgress: ((Float, Long, Long) -> Unit)? = null
+        onProgress: ((Float, Long, Long) -> Unit)? = null,
+        enableFallbackSearch: Boolean = true
     ): Result<Song> = withContext(Dispatchers.IO) {
         val cleanUrl = rawUrl.trim()
         val taskId = UUID.randomUUID().toString()
@@ -169,21 +170,52 @@ class AudioDownloadManager(
 
             onStatusUpdate?.invoke("جاري استخراج رابط الصوت المباشر...")
             val resolvedPathOrUrl = downloadSemaphore.withPermit {
-                OnlineStreamResolver.resolveStreamUrl(
-                    youtubeUrl = cleanUrl,
-                    title = analyzed.title,
-                    artist = analyzed.artist,
-                    context = context,
-                    expectedDurationMs = analyzed.durationMs.takeIf { it > 0L } ?: expectedDurationMs,
-                    onProgress = { p, status ->
-                        onStatusUpdate?.invoke(status)
-                        onProgress?.invoke(p * 0.9f, 0L, 0L)
-                        _activeTasksFlow.update { map ->
-                            map[taskId]?.let { t -> map + (taskId to t.copy(progress = p * 0.9f)) } ?: map
-                        }
+                var resolved: String? = null
+                val maxResolveAttempts = 2
+                for (attempt in 0 until maxResolveAttempts) {
+                    resolved = OnlineStreamResolver.resolveStreamUrl(
+                        youtubeUrl = cleanUrl,
+                        title = analyzed.title,
+                        artist = analyzed.artist,
+                        context = context,
+                        expectedDurationMs = analyzed.durationMs.takeIf { it > 0L } ?: expectedDurationMs,
+                        onProgress = { p, status ->
+                            onStatusUpdate?.invoke(status)
+                            onProgress?.invoke(p * 0.9f, 0L, 0L)
+                            _activeTasksFlow.update { map ->
+                                map[taskId]?.let { t -> map + (taskId to t.copy(progress = p * 0.9f)) } ?: map
+                            }
+                        },
+                        forceRefresh = attempt > 0,
+                        runFallbackSearchIfDirectFails = enableFallbackSearch
+                    )
+                    if (resolved != null) break
+                    if (attempt < maxResolveAttempts - 1) {
+                        val backoffMs = 800L * (1 shl attempt)
+                        onStatusUpdate?.invoke("إعادة المحاولة تلقائياً لتفادي ضغط الخوادم...")
+                        kotlinx.coroutines.delay(backoffMs)
                     }
-                )
-            } ?: throw Exception("تعذر استخراج الملف الصوتي من هذا الرابط")
+                }
+                resolved ?: if (enableFallbackSearch) {
+                    val broadTitle = com.example.util.SpotifyTrackMatcher.extractCoreTitle(analyzed.title)
+                        .ifBlank { analyzed.title }
+                    val broadArtist = com.example.util.SpotifyTrackMatcher.extractPrimaryArtist(analyzed.artist)
+                    onStatusUpdate?.invoke("جاري البحث في المصادر الصوتية البديلة...")
+                    OnlineStreamResolver.resolveStreamUrl(
+                        youtubeUrl = "scsearch:${listOf(broadArtist, broadTitle).filter { it.isNotBlank() }.joinToString(" ")}",
+                        title = broadTitle,
+                        artist = broadArtist.ifBlank { analyzed.artist },
+                        context = context,
+                        expectedDurationMs = analyzed.durationMs.takeIf { it > 0L } ?: expectedDurationMs,
+                        onProgress = { p, status ->
+                            onStatusUpdate?.invoke(status)
+                            onProgress?.invoke((0.75f + p * 0.15f).coerceIn(0.75f, 0.9f), 0L, 0L)
+                        },
+                        forceRefresh = true,
+                        runFallbackSearchIfDirectFails = true
+                    )
+                } else null
+            } ?: throw Exception("لم تتوفر استجابة كافية من الخوادم لهذه الأغنية، جرب إعادة المحاولة")
 
             val cacheManager = StreamAudioCacheManager.getInstance(context)
             val stagingTempFile = File(context.cacheDir, "dl_stage_${taskId}.tmp")

@@ -171,4 +171,199 @@ class SpotifyPlaylistParserTest {
         assertEquals(1, verified.size)
         assertEquals("ori12345678", verified.first().videoId)
     }
+
+    @Test
+    fun parsesPathfinderAndWebApiPlaylistJsonWithPaginatedOffsetUids() {
+        val pathfinderJson = """
+            {
+              "data": {
+                "playlistV2": {
+                  "__typename": "Playlist",
+                  "name": "Massive 1500 Mix",
+                  "ownerV2": { "data": { "name": "Tunify Curator" } },
+                  "images": { "items": [ { "sources": [ { "url": "https://i.scdn.co/image/pf_cover" } ] } ] },
+                  "content": {
+                    "totalCount": 1500,
+                    "items": [
+                      {
+                        "uid": "same_uid",
+                        "itemV2": {
+                          "data": {
+                            "uri": "spotify:track:abc100",
+                            "name": "Track Page Two",
+                            "artists": { "items": [ { "profile": { "name": "Wegz" } } ] },
+                            "trackDuration": { "totalMilliseconds": 205000 }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val pfPage = SpotifyPlaylistParser.parsePathfinderPlaylistJson(pathfinderJson, offset = 100)
+        assertNotNull(pfPage)
+        assertEquals("Massive 1500 Mix", pfPage?.title)
+        assertEquals("Tunify Curator", pfPage?.subtitle)
+        assertEquals(1500, pfPage?.totalCount)
+        assertEquals(1, pfPage?.tracks?.size)
+        assertEquals("100_same_uid", pfPage?.tracks?.first()?.uid)
+        assertEquals("Track Page Two", pfPage?.tracks?.first()?.title)
+        assertEquals("Wegz", pfPage?.tracks?.first()?.artist)
+        assertEquals(205000L, pfPage?.tracks?.first()?.durationMs)
+
+        val webApiJson = """
+            {
+              "name": "Arabic Classics",
+              "owner": { "display_name": "Malek" },
+              "images": [ { "url": "https://i.scdn.co/image/web_cover" } ],
+              "tracks": {
+                "total": 450,
+                "items": [
+                  {
+                    "track": {
+                      "id": "tr_web_1",
+                      "name": "Tamally Maak",
+                      "duration_ms": 260000,
+                      "artists": [ { "name": "Amr Diab" } ]
+                    }
+                  }
+                ]
+              }
+            }
+        """.trimIndent()
+
+        val webPage0 = SpotifyPlaylistParser.parseWebApiPlaylistJson(webApiJson, offset = 0)
+        val webPage2 = SpotifyPlaylistParser.parseWebApiPlaylistJson(webApiJson, offset = 200)
+        assertNotNull(webPage0)
+        assertNotNull(webPage2)
+        assertEquals(450, webPage0?.totalCount)
+        assertEquals("Tamally Maak", webPage0?.tracks?.first()?.title)
+        assertTrue(webPage0?.tracks?.first()?.uid != webPage2?.tracks?.first()?.uid)
+    }
+
+    @Test
+    fun extractsSessionTokenPairFromEmbedNextDataRegardlessOfScriptAttributeOrder() {
+        val embedHtml = """
+            <html><head></head><body>
+            <script type="application/json" id="__NEXT_DATA__" nonce="xyz123">{
+              "props": {
+                "pageProps": {
+                  "state": {
+                    "data": {
+                      "entity": {
+                        "type": "playlist",
+                        "name": "Massive Arabic Mix",
+                        "trackList": [
+                          { "uid": "t1", "title": "Song 1", "subtitle": "Wegz", "duration": 180000 }
+                        ]
+                      }
+                    },
+                    "settings": {
+                      "clientId": "ab9ad0d96a624805a7d51e8868df1f97",
+                      "session": {
+                        "accessToken": "BQD_SAMPLE_EMBED_TOKEN_123456"
+                      }
+                    }
+                  }
+                }
+              }
+            }</script>
+            </body></html>
+        """.trimIndent()
+
+        val parsed = SpotifyPlaylistParser.parseEmbedHtml("37i9dQZF1DXcBWIGoYBM5M", embedHtml)
+        assertNotNull(parsed)
+        assertEquals("Massive Arabic Mix", parsed?.title)
+
+        val tokenPair = SpotifyPlaylistParser.extractSessionTokenPairFromEmbedHtml(embedHtml)
+        assertNotNull(tokenPair)
+        assertEquals("BQD_SAMPLE_EMBED_TOKEN_123456", tokenPair?.first)
+        assertEquals("ab9ad0d96a624805a7d51e8868df1f97", tokenPair?.second)
+    }
+
+    @Test
+    fun extractsSpotifyUrlFromBranchInterstitialHtml() {
+        val branchHtml = """
+            <html><head>
+            <meta property="al:android:url" content="spotify://playlist/4rnleEAOdmFAbRcNCgZMpY" />
+            </head><body><a href="https://open.spotify.com/playlist/4rnleEAOdmFAbRcNCgZMpY?si=abc">Open</a></body></html>
+        """.trimIndent()
+        val extracted = SpotifyPlaylistParser.extractSpotifyUrlFromHtml(branchHtml)
+        assertNotNull(extracted)
+        assertEquals("4rnleEAOdmFAbRcNCgZMpY", SpotifyPlaylistParser.extractPlaylistId(extracted))
+
+        val uriOnlyHtml = """<script>var deep = "spotify:playlist:6yPiKpy7evrwvZodByKvM9";</script>"""
+        val extractedUri = SpotifyPlaylistParser.extractSpotifyUrlFromHtml(uriOnlyHtml)
+        assertEquals("6yPiKpy7evrwvZodByKvM9", SpotifyPlaylistParser.extractPlaylistId(extractedUri))
+    }
+
+    @Test
+    fun discoversLivePathfinderHashesFromWebPlayerBundleJs() {
+        val sampleHtml = """
+            <script defer src="https://open.spotifycdn.com/cdn/build/web-player/web-player.7ab6f206.js"></script>
+        """.trimIndent()
+        val scriptUrls = SpotifyPlaylistParser.extractWebPlayerScriptUrls(sampleHtml)
+        assertEquals(
+            listOf("https://open.spotifycdn.com/cdn/build/web-player/web-player.7ab6f206.js"),
+            scriptUrls
+        )
+
+        val sampleJs = """
+            new l("fetchPlaylist","query","9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e",null),
+            new l("fetchPlaylistContents","query","9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e",null)
+        """.trimIndent()
+        val (plHash, contHash) = SpotifyPlaylistParser.extractOperationHashesFromJs(sampleJs)
+        assertEquals("9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e", plHash)
+        assertEquals("9d10e82a075b6d371a5a8161fc8b1b802ca55971d52bb79d127a0251a432c57e", contHash)
+    }
+
+    @Test
+    fun parsesEpisodeAndFirstArtistFallbackInPathfinderJson() {
+        val mixedJson = """
+            {
+              "data": {
+                "playlistV2": {
+                  "__typename": "Playlist",
+                  "name": "Mixed Playlist",
+                  "content": {
+                    "totalCount": 2,
+                    "items": [
+                      {
+                        "uid": "u1",
+                        "itemV2": {
+                          "data": {
+                            "uri": "spotify:track:t1",
+                            "name": "Track FirstArtist",
+                            "firstArtist": { "items": [ { "profile": { "name": "Marwan Pablo" } } ] },
+                            "duration": { "totalMilliseconds": 195000 }
+                          }
+                        }
+                      },
+                      {
+                        "uid": "u2",
+                        "itemV2": {
+                          "data": {
+                            "uri": "spotify:episode:ep1",
+                            "name": "Deep Talk Episode",
+                            "podcastV2": { "data": { "name": "Cairo Podcast" } },
+                            "duration": { "totalMilliseconds": 600000 }
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+        """.trimIndent()
+
+        val parsed = SpotifyPlaylistParser.parsePathfinderPlaylistJson(mixedJson, offset = 100)
+        assertNotNull(parsed)
+        assertEquals(2, parsed?.tracks?.size)
+        assertEquals("Marwan Pablo", parsed?.tracks?.get(0)?.artist)
+        assertEquals("Cairo Podcast", parsed?.tracks?.get(1)?.artist)
+    }
 }

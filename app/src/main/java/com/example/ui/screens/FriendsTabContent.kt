@@ -3,6 +3,7 @@ package com.example.ui.screens
 import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -88,6 +89,7 @@ fun FriendsTabContent(
     friendsState: FriendsState,
     onSearchQueryChange: (String) -> Unit,
     onSearchFriends: () -> Unit,
+    onAddFriendDirectly: (PublicUserProfile) -> Unit = {},
     onSendFriendRequest: (PublicUserProfile) -> Unit,
     onAcceptRequest: (FriendRequestModel) -> Unit,
     onDeclineOrCancelRequest: (String) -> Unit,
@@ -95,6 +97,7 @@ fun FriendsTabContent(
     onToggleShareListeningStatus: (Boolean) -> Unit,
     onUpdateHandle: (String) -> Unit,
     onClearFeedback: () -> Unit,
+    onOpenUserProfile: (String) -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val language = LocalAppLanguage.current
@@ -106,7 +109,7 @@ fun FriendsTabContent(
 
     var showHandleDialog by remember { mutableStateOf(false) }
     var handleDraft by remember { mutableStateOf("") }
-    var pendingRemoveFriend by remember { mutableStateOf<FriendUiItem?>(null) }
+    var pendingRemoveProfile by remember { mutableStateOf<PublicUserProfile?>(null) }
 
     LaunchedEffect(friendsState.statusMessage, friendsState.errorMessage) {
         val msg = friendsState.statusMessage ?: friendsState.errorMessage
@@ -120,11 +123,19 @@ fun FriendsTabContent(
     val friendUids = remember(friendsState.friends) {
         friendsState.friends.map { it.friendUid }.toSet()
     }
-    val outgoingToUids = remember(friendsState.outgoingRequests) {
-        friendsState.outgoingRequests.map { it.toUid }.toSet()
-    }
-    val incomingByFromUid = remember(friendsState.incomingRequests) {
-        friendsState.incomingRequests.associateBy { it.fromUid }
+    val filteredCommunityUsers = remember(friendsState.communityUsers, friendsState.searchQuery) {
+        val q = friendsState.searchQuery.trim()
+        if (q.isBlank()) {
+            friendsState.communityUsers
+        } else {
+            friendsState.communityUsers.filter { user ->
+                user.displayName.contains(q, ignoreCase = true) ||
+                    user.handle.contains(q, ignoreCase = true) ||
+                    user.inviteCode.contains(q, ignoreCase = true) ||
+                    user.emailMasked.contains(q, ignoreCase = true) ||
+                    (user.shareListeningStatus && user.nowPlayingTitle.contains(q, ignoreCase = true))
+            }
+        }
     }
 
     LazyColumn(
@@ -144,6 +155,10 @@ fun FriendsTabContent(
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
                 modifier = Modifier
                     .fillMaxWidth()
+                    .clickable(enabled = (myDir?.uid ?: userProfile.id).isNotBlank()) {
+                        val myUid = myDir?.uid?.ifBlank { userProfile.id } ?: userProfile.id
+                        if (myUid.isNotBlank()) onOpenUserProfile(myUid)
+                    }
                     .testTag("friends_my_card")
             ) {
                 Column(modifier = Modifier.padding(14.dp)) {
@@ -284,7 +299,7 @@ fun FriendsTabContent(
                     onValueChange = onSearchQueryChange,
                     placeholder = {
                         Text(
-                            text = copy.friendsSearchPlaceholder,
+                            text = copy.communityQuickFilterPlaceholder,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
                         )
@@ -347,7 +362,7 @@ fun FriendsTabContent(
             }
         }
 
-        // 3. Search Results
+        // 3. Server Search Results (when explicitly queried)
         if (friendsState.searchResults.isNotEmpty()) {
             item {
                 Text(
@@ -358,97 +373,21 @@ fun FriendsTabContent(
             }
             items(friendsState.searchResults, key = { "search_${it.uid}" }) { candidate ->
                 val isFriend = friendUids.contains(candidate.uid)
-                val isOutgoing = outgoingToUids.contains(candidate.uid)
-                val incomingReq = incomingByFromUid[candidate.uid]
-
-                Card(
-                    shape = RoundedCornerShape(16.dp),
-                    colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerHigh),
-                    modifier = Modifier.fillMaxWidth()
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        FriendAvatar(avatarUrl = candidate.avatarUrl, name = candidate.displayName, size = 46.dp)
-                        Spacer(modifier = Modifier.width(12.dp))
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = candidate.displayName,
-                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
-                                color = Color.White,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                            Text(
-                                text = "@${candidate.handle} • ${candidate.inviteCode}",
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis
-                            )
-                        }
-                        when {
-                            isFriend -> {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.16f)
-                                ) {
-                                    Text(
-                                        text = copy.friendsAlreadyBadge,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.primary,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                            incomingReq != null -> {
-                                Button(
-                                    onClick = { onAcceptRequest(incomingReq) },
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier.height(40.dp)
-                                ) {
-                                    Text(copy.friendsAcceptBtn, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                            isOutgoing -> {
-                                Surface(
-                                    shape = RoundedCornerShape(12.dp),
-                                    color = MaterialTheme.colorScheme.surfaceVariant
-                                ) {
-                                    Text(
-                                        text = copy.friendsRequestedBadge,
-                                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
-                                    )
-                                }
-                            }
-                            else -> {
-                                Button(
-                                    onClick = { onSendFriendRequest(candidate) },
-                                    enabled = !friendsState.isActionBusy,
-                                    shape = RoundedCornerShape(12.dp),
-                                    modifier = Modifier
-                                        .height(40.dp)
-                                        .testTag("send_friend_req_${candidate.uid}")
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Default.PersonAdd,
-                                        contentDescription = null,
-                                        modifier = Modifier.size(16.dp)
-                                    )
-                                    Spacer(modifier = Modifier.width(4.dp))
-                                    Text(copy.friendsAddBtn, fontWeight = FontWeight.Bold)
-                                }
-                            }
-                        }
-                    }
-                }
+                CommunityUserDirectoryRow(
+                    candidate = candidate,
+                    isFriend = isFriend,
+                    isBusy = friendsState.isActionBusy,
+                    copy = copy,
+                    onOpenProfile = { onOpenUserProfile(candidate.uid) },
+                    onAddFriend = { onAddFriendDirectly(candidate) },
+                    onRequestRemoveFriend = { pendingRemoveProfile = candidate },
+                    modifier = Modifier.testTag("search_user_card_${candidate.uid}")
+                )
             }
-        } else if (friendsState.searchQuery.trim().length >= 2 && !friendsState.isSearching) {
+        } else if (friendsState.searchQuery.trim().length >= 2 &&
+            !friendsState.isSearching &&
+            filteredCommunityUsers.isEmpty()
+        ) {
             item {
                 Text(
                     text = copy.friendsNoUsersFound,
@@ -580,17 +519,93 @@ fun FriendsTabContent(
             }
         }
 
-        // 6. Friends List & Live Listening Activity
+        // 6. Auto-Listed Community Directory ("All Tunify Users / مستخدمو Tunify")
         item {
-            Text(
-                text = copy.friendsListTitle(friendsState.friends.size),
-                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
-                color = Color.White,
-                modifier = Modifier.padding(top = 6.dp)
-            )
+            Column(modifier = Modifier.padding(top = 6.dp)) {
+                Text(
+                    text = copy.communityUsersTitle(filteredCommunityUsers.size),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = Color.White
+                )
+                Text(
+                    text = copy.communityUsersSubtitle,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
         }
 
-        if (friendsState.friends.isEmpty()) {
+        if (friendsState.isCommunityLoading && filteredCommunityUsers.isEmpty()) {
+            item {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 20.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    CircularProgressIndicator(
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(28.dp),
+                        strokeWidth = 2.5.dp
+                    )
+                }
+            }
+        } else if (filteredCommunityUsers.isEmpty()) {
+            item {
+                Surface(
+                    shape = RoundedCornerShape(18.dp),
+                    color = MaterialTheme.colorScheme.surfaceContainer,
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Column(
+                        modifier = Modifier.padding(18.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally
+                    ) {
+                        Text(
+                            text = copy.communityEmptyTitle,
+                            style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                            color = Color.White,
+                            textAlign = TextAlign.Center
+                        )
+                        Spacer(modifier = Modifier.height(4.dp))
+                        Text(
+                            text = copy.communityEmptyDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
+                        )
+                    }
+                }
+            }
+        } else {
+            items(filteredCommunityUsers, key = { "community_${it.uid}" }) { candidate ->
+                val isFriend = friendUids.contains(candidate.uid)
+                CommunityUserDirectoryRow(
+                    candidate = candidate,
+                    isFriend = isFriend,
+                    isBusy = friendsState.isActionBusy,
+                    copy = copy,
+                    onOpenProfile = { onOpenUserProfile(candidate.uid) },
+                    onAddFriend = { onAddFriendDirectly(candidate) },
+                    onRequestRemoveFriend = { pendingRemoveProfile = candidate },
+                    modifier = Modifier.testTag("community_user_card_${candidate.uid}")
+                )
+            }
+        }
+
+        // 7. Your Added Friends & Live Listening Activity
+        if (friendsState.friends.isNotEmpty() || filteredCommunityUsers.isEmpty()) {
+            item {
+                Text(
+                    text = copy.friendsListTitle(friendsState.friends.size),
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = Color.White,
+                    modifier = Modifier.padding(top = 6.dp)
+                )
+            }
+        }
+
+        if (friendsState.friends.isEmpty() && filteredCommunityUsers.isEmpty()) {
             item {
                 Surface(
                     shape = RoundedCornerShape(20.dp),
@@ -645,6 +660,7 @@ fun FriendsTabContent(
                     } else null,
                     modifier = Modifier
                         .fillMaxWidth()
+                        .clickable { onOpenUserProfile(friendItem.friendUid) }
                         .testTag("friend_card_${friendItem.friendUid}")
                 ) {
                     Row(
@@ -742,7 +758,7 @@ fun FriendsTabContent(
                         }
 
                         IconButton(
-                            onClick = { pendingRemoveFriend = friendItem },
+                            onClick = { pendingRemoveProfile = prof },
                             modifier = Modifier
                                 .size(48.dp)
                                 .testTag("remove_friend_btn_${friendItem.friendUid}")
@@ -790,16 +806,16 @@ fun FriendsTabContent(
         )
     }
 
-    pendingRemoveFriend?.let { target ->
+    pendingRemoveProfile?.let { target ->
         AlertDialog(
-            onDismissRequest = { pendingRemoveFriend = null },
+            onDismissRequest = { pendingRemoveProfile = null },
             title = { Text(copy.friendsRemoveConfirmTitle, fontWeight = FontWeight.Bold) },
-            text = { Text(copy.friendsRemoveConfirmBody(target.profile.displayName)) },
+            text = { Text(copy.friendsRemoveConfirmBody(target.displayName)) },
             confirmButton = {
                 Button(
                     onClick = {
-                        onRemoveFriend(target.friendUid)
-                        pendingRemoveFriend = null
+                        onRemoveFriend(target.uid)
+                        pendingRemoveProfile = null
                     },
                     colors = ButtonDefaults.buttonColors(containerColor = MaterialTheme.colorScheme.error)
                 ) {
@@ -807,11 +823,169 @@ fun FriendsTabContent(
                 }
             },
             dismissButton = {
-                TextButton(onClick = { pendingRemoveFriend = null }) {
+                TextButton(onClick = { pendingRemoveProfile = null }) {
                     Text(strings.cancel)
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun CommunityUserDirectoryRow(
+    candidate: PublicUserProfile,
+    isFriend: Boolean,
+    isBusy: Boolean,
+    copy: com.example.util.TunifySocialUpdateCopy,
+    onOpenProfile: () -> Unit,
+    onAddFriend: () -> Unit,
+    onRequestRemoveFriend: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val isListening = candidate.shareListeningStatus &&
+        candidate.playingNow &&
+        candidate.nowPlayingTitle.isNotBlank()
+
+    Card(
+        shape = RoundedCornerShape(18.dp),
+        colors = CardDefaults.cardColors(
+            containerColor = MaterialTheme.colorScheme.surfaceContainerHigh
+        ),
+        border = if (isListening) {
+            BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.42f))
+        } else null,
+        modifier = modifier
+            .fillMaxWidth()
+            .clickable(onClick = onOpenProfile)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 12.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            Box {
+                FriendAvatar(
+                    avatarUrl = candidate.avatarUrl,
+                    name = candidate.displayName,
+                    size = 48.dp
+                )
+                if (isListening) {
+                    Surface(
+                        shape = CircleShape,
+                        color = Color(0xFF10B981),
+                        modifier = Modifier
+                            .size(16.dp)
+                            .align(Alignment.BottomEnd)
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Headphones,
+                            contentDescription = null,
+                            tint = Color.Black,
+                            modifier = Modifier.padding(3.dp)
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(12.dp))
+
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = candidate.displayName,
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = Color.White,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+
+                val metaParts = buildList {
+                    if (candidate.handle.isNotBlank()) add("@${candidate.handle}")
+                    if (candidate.emailMasked.isNotBlank()) add(candidate.emailMasked)
+                }
+                if (metaParts.isNotEmpty()) {
+                    Text(
+                        text = metaParts.joinToString(" • "),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+
+                if (isListening) {
+                    Spacer(modifier = Modifier.height(4.dp))
+                    val songLine = if (candidate.nowPlayingArtist.isNotBlank()) {
+                        "${copy.friendsListeningNowPrefix} ${candidate.nowPlayingTitle} • ${candidate.nowPlayingArtist}"
+                    } else {
+                        "${copy.friendsListeningNowPrefix} ${candidate.nowPlayingTitle}"
+                    }
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Icon(
+                            imageVector = Icons.Default.Equalizer,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp)
+                        )
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text(
+                            text = songLine,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                }
+            }
+
+            Spacer(modifier = Modifier.width(8.dp))
+
+            if (isFriend) {
+                OutlinedButton(
+                    onClick = onRequestRemoveFriend,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)),
+                    colors = ButtonDefaults.outlinedButtonColors(
+                        containerColor = MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                        contentColor = MaterialTheme.colorScheme.primary
+                    ),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("friend_badge_btn_${candidate.uid}")
+                ) {
+                    Text(
+                        text = copy.communityFriendBadge,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                }
+            } else {
+                Button(
+                    onClick = onAddFriend,
+                    enabled = !isBusy,
+                    shape = RoundedCornerShape(14.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
+                    modifier = Modifier
+                        .height(48.dp)
+                        .testTag("add_friend_one_tap_${candidate.uid}")
+                ) {
+                    Icon(
+                        imageVector = Icons.Default.PersonAdd,
+                        contentDescription = null,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    Spacer(modifier = Modifier.width(4.dp))
+                    Text(
+                        text = copy.friendsAddBtn,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
     }
 }
 

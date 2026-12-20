@@ -181,4 +181,77 @@ class SpotifyTrackMatcherTest {
         assertEquals(1, state.needsReviewCount)
         assertEquals(1f, state.overallProgress, 0.01f)
     }
+
+    @Test
+    fun relaxedCleanFallbackAcceptsMusicVideoWithIntroWhileRejectingVariants() {
+        val candidates = listOf(
+            RawSearchCandidate(
+                videoId = "badSlowed",
+                rawTitle = "Wegz - El Bakht (Slowed + Reverb)",
+                rawChannel = "Mood Edits",
+                durationSeconds = 205,
+                durationText = "3:25",
+                thumbnailUrl = ""
+            ),
+            RawSearchCandidate(
+                videoId = "badRemix",
+                rawTitle = "Wegz - El Bakht (DJ Remix)",
+                rawChannel = "Club Remixes",
+                durationSeconds = 200,
+                durationText = "3:20",
+                thumbnailUrl = ""
+            ),
+            RawSearchCandidate(
+                videoId = "mvClean",
+                rawTitle = "Wegz - El Bakht (Official Music Video)",
+                rawChannel = "Wegz",
+                durationSeconds = 228, // +29s intro beyond strict 20s bar, within 50s clean bar
+                durationText = "3:48",
+                thumbnailUrl = ""
+            )
+        )
+
+        val relaxed = SpotifyTrackMatcher.selectRelaxedCleanFallback(
+            candidates = candidates,
+            expectedTitle = "El Bakht",
+            expectedArtist = "Wegz",
+            expectedDurationMs = 199_000L
+        )
+        assertEquals(1, relaxed.size)
+        assertEquals("mvClean", relaxed.first().videoId)
+
+        val queries = SpotifyTrackMatcher.buildExtendedSearchQueries("El Bakht (Remastered)", "Wegz")
+        assertTrue(queries.size >= 3)
+        assertTrue(queries.any { it.contains("El Bakht", ignoreCase = true) })
+    }
+
+    @Test
+    fun relaxedCleanFallbackRecoversLabelUploadWithExactTitleAndMatchingDuration() {
+        val labelCandidate = RawSearchCandidate(
+            videoId = "rotana12345",
+            rawTitle = "Ya Layaly (Official Audio)",
+            rawChannel = "Rotana Music",
+            durationSeconds = 212,
+            durationText = "3:32",
+            thumbnailUrl = "",
+            isVerifiedChannel = true
+        )
+        val wrongDurationCover = RawSearchCandidate(
+            videoId = "badDurCover1",
+            rawTitle = "Ya Layaly",
+            rawChannel = "Random Studio",
+            durationSeconds = 270, // +58s mismatch
+            durationText = "4:30",
+            thumbnailUrl = ""
+        )
+
+        val recovered = SpotifyTrackMatcher.selectRelaxedCleanFallback(
+            candidates = listOf(wrongDurationCover, labelCandidate),
+            expectedTitle = "Ya Layaly",
+            expectedArtist = "Sherine Unknown Alias",
+            expectedDurationMs = 210_000L
+        )
+        assertEquals(1, recovered.size)
+        assertEquals("rotana12345", recovered.first().videoId)
+    }
 }

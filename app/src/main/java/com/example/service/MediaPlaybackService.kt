@@ -87,6 +87,7 @@ class MediaPlaybackService : Service() {
         private const val KEY_FX_MODE = "fx_mode"
         private const val KEY_REVERB_INTENSITY = "reverb_intensity"
         private const val KEY_CROSSFADE_SECONDS = "crossfade_seconds"
+        private const val KEY_BASS_CLARITY = "bass_clarity_boost"
 
         const val ACTION_PLAY = "com.example.service.ACTION_PLAY"
         const val ACTION_PAUSE = "com.example.service.ACTION_PAUSE"
@@ -143,8 +144,35 @@ class MediaPlaybackService : Service() {
 
     private var onSongFinishedCallback: (() -> Unit)? = null
     private var onSongStartedCallback: ((Song) -> Unit)? = null
+    @Volatile
+    private var stopAfterCurrentTrack: Boolean = false
 
-    val audioRoutingManager by lazy { com.example.util.AudioRoutingManager(applicationContext) }
+    fun setStopAfterCurrentTrack(enabled: Boolean) {
+        stopAfterCurrentTrack = enabled
+        if (enabled) {
+            runOnMain { cancelActiveCrossfade() }
+        }
+    }
+
+    val audioRoutingManager by lazy { com.example.util.AudioRoutingManager.getInstance(applicationContext) }
+
+    private val routingDisconnectedListener: () -> Unit = {
+        Log.i(TAG, "Headphones disconnected -> auto-pausing playback")
+        pause()
+    }
+
+    private val routingDeviceChangedListener: (android.media.AudioDeviceInfo?) -> Unit = { deviceInfo ->
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runOnMain {
+                try {
+                    activePlayer?.setPreferredAudioDevice(deviceInfo)
+                    standbyPlayer?.setPreferredAudioDevice(deviceInfo)
+                } catch (e: Exception) {
+                    Log.w(TAG, "Failed to switch active ExoPlayer audio device", e)
+                }
+            }
+        }
+    }
 
     private var isNoisyReceiverRegistered = false
     private val becomingNoisyReceiver = object : android.content.BroadcastReceiver() {
@@ -205,23 +233,8 @@ class MediaPlaybackService : Service() {
         createNotificationChannel()
         setupMediaSession()
 
-        audioRoutingManager.onHeadphonesDisconnectedListener = {
-            Log.i(TAG, "Headphones disconnected -> auto-pausing playback")
-            pause()
-        }
-
-        audioRoutingManager.onDeviceRouteChangedListener = { deviceInfo ->
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
-                runOnMain {
-                    try {
-                        activePlayer?.setPreferredAudioDevice(deviceInfo)
-                        standbyPlayer?.setPreferredAudioDevice(deviceInfo)
-                    } catch (e: Exception) {
-                        Log.w(TAG, "Failed to switch active ExoPlayer audio device", e)
-                    }
-                }
-            }
-        }
+        audioRoutingManager.addHeadphonesDisconnectedListener(routingDisconnectedListener)
+        audioRoutingManager.addRouteChangedListener(routingDeviceChangedListener)
 
         audioManager = getSystemService(Context.AUDIO_SERVICE) as AudioManager
     }
@@ -234,22 +247,30 @@ class MediaPlaybackService : Service() {
                 .getOrDefault(AudioFxMode.NORMAL)
             val reverb = prefs.getFloat(KEY_REVERB_INTENSITY, 0.30f).coerceIn(0f, 1f)
             val crossfade = prefs.getInt(KEY_CROSSFADE_SECONDS, 3).coerceIn(0, 8)
+            val bassClarity = prefs.getBoolean(KEY_BASS_CLARITY, false)
             _playerState.update {
                 it.copy(
                     fxMode = fxMode,
                     reverbIntensity = reverb,
-                    crossfadeSeconds = crossfade
+                    crossfadeSeconds = crossfade,
+                    bassClarityBoost = bassClarity
                 )
             }
         } catch (_: Exception) {}
     }
 
-    private fun saveAudioFxPreferences(mode: AudioFxMode, reverb: Float, crossfade: Int) {
+    private fun saveAudioFxPreferences(
+        mode: AudioFxMode,
+        reverb: Float,
+        crossfade: Int,
+        bassClarity: Boolean = _playerState.value.bassClarityBoost
+    ) {
         try {
             getSharedPreferences(FX_PREFS_NAME, Context.MODE_PRIVATE).edit()
                 .putString(KEY_FX_MODE, mode.name)
                 .putFloat(KEY_REVERB_INTENSITY, reverb.coerceIn(0f, 1f))
                 .putInt(KEY_CROSSFADE_SECONDS, crossfade.coerceIn(0, 8))
+                .putBoolean(KEY_BASS_CLARITY, bassClarity)
                 .apply()
         } catch (_: Exception) {}
     }
@@ -444,11 +465,11 @@ class MediaPlaybackService : Service() {
     fun setAudioFxMode(mode: AudioFxMode) {
         val current = _playerState.value
         _playerState.update { it.copy(fxMode = mode, errorMessage = null) }
-        saveAudioFxPreferences(mode, current.reverbIntensity, current.crossfadeSeconds)
+        saveAudioFxPreferences(mode, current.reverbIntensity, current.crossfadeSeconds, current.bassClarityBoost)
         runOnMain {
             activePlayer?.let { player ->
                 if (isPrepared) {
-                    applyAudioFxSilently(player, activeFxController, mode, current.reverbIntensity)
+                    applyAudioFxSilently(player, activeFxController, mode, current.reverbIntensity, current.bassClarityBoost)
                     val pos = runCatching { player.currentPosition.coerceAtLeast(0L) }.getOrDefault(current.currentPositionMs)
                     val st = if (player.isPlaying) {
                         PlaybackStateCompat.STATE_PLAYING
@@ -465,11 +486,11 @@ class MediaPlaybackService : Service() {
         val clamped = intensity.coerceIn(0f, 1f)
         val current = _playerState.value
         _playerState.update { it.copy(reverbIntensity = clamped) }
-        saveAudioFxPreferences(current.fxMode, clamped, current.crossfadeSeconds)
+        saveAudioFxPreferences(current.fxMode, clamped, current.crossfadeSeconds, current.bassClarityBoost)
         runOnMain {
             activePlayer?.let { player ->
                 if (isPrepared && current.fxMode == AudioFxMode.SLOWED_REVERB) {
-                    applyAudioFxSilently(player, activeFxController, current.fxMode, clamped)
+                    applyAudioFxSilently(player, activeFxController, current.fxMode, clamped, current.bassClarityBoost)
                 }
             }
         }
@@ -479,9 +500,25 @@ class MediaPlaybackService : Service() {
         val clamped = seconds.coerceIn(0, 8)
         val current = _playerState.value
         _playerState.update { it.copy(crossfadeSeconds = clamped) }
-        saveAudioFxPreferences(current.fxMode, current.reverbIntensity, clamped)
+        saveAudioFxPreferences(current.fxMode, current.reverbIntensity, clamped, current.bassClarityBoost)
         if (clamped == 0) {
             runOnMain { cancelActiveCrossfade() }
+        }
+    }
+
+    fun setBassClarityBoost(enabled: Boolean) {
+        val current = _playerState.value
+        _playerState.update { it.copy(bassClarityBoost = enabled) }
+        saveAudioFxPreferences(current.fxMode, current.reverbIntensity, current.crossfadeSeconds, enabled)
+        runOnMain {
+            activePlayer?.let { player ->
+                if (isPrepared) {
+                    applyAudioFxSilently(player, activeFxController, current.fxMode, current.reverbIntensity, enabled)
+                }
+            }
+            standbyPlayer?.let { sp ->
+                applyAudioFxSilently(sp, standbyFxController, current.fxMode, current.reverbIntensity, enabled)
+            }
         }
     }
 
@@ -489,10 +526,11 @@ class MediaPlaybackService : Service() {
         player: ExoPlayer,
         fxController: AudioFxController,
         mode: AudioFxMode,
-        reverbIntensity: Float
+        reverbIntensity: Float,
+        bassClarityBoost: Boolean = _playerState.value.bassClarityBoost
     ) {
         runCatching {
-            fxController.applyToExoPlayer(player, mode, reverbIntensity)
+            fxController.applyToExoPlayer(player, mode, reverbIntensity, bassClarityBoost)
         }.onFailure { e ->
             Log.w(TAG, "AudioFx application non-fatal fallback: ${e.message}")
         }
@@ -710,6 +748,8 @@ class MediaPlaybackService : Service() {
                 return@runOnMain
             }
 
+            audioRoutingManager.enforceMediaAudioRoutingMode()
+
             try {
                 val mediaUri = toPlayableMediaUri(playableUri, cleanFile)
                 val newPlayer = TunifyExoPlayerFactory.create(this@MediaPlaybackService, handleAudioFocus = false).apply {
@@ -753,7 +793,7 @@ class MediaPlaybackService : Service() {
                                     }
 
                                     val stNow = _playerState.value
-                                    applyAudioFxSilently(this@apply, activeFxController, stNow.fxMode, stNow.reverbIntensity)
+                                    applyAudioFxSilently(this@apply, activeFxController, stNow.fxMode, stNow.reverbIntensity, stNow.bassClarityBoost)
 
                                     if (!notifiedReady) {
                                         notifiedReady = true
@@ -850,7 +890,7 @@ class MediaPlaybackService : Service() {
                         override fun onAudioSessionIdChanged(audioSessionId: Int) {
                             if (thisToken != playToken) return
                             val st = _playerState.value
-                            applyAudioFxSilently(this@apply, activeFxController, st.fxMode, st.reverbIntensity)
+                            applyAudioFxSilently(this@apply, activeFxController, st.fxMode, st.reverbIntensity, st.bassClarityBoost)
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
@@ -1047,7 +1087,7 @@ class MediaPlaybackService : Service() {
                             }
                             startedRamp = true
                             val st = _playerState.value
-                            applyAudioFxSilently(this@apply, standbyFxController, st.fxMode, st.reverbIntensity)
+                            applyAudioFxSilently(this@apply, standbyFxController, st.fxMode, st.reverbIntensity, st.bassClarityBoost)
                             launchCrossfadeRamp(this@apply, nextSong, nextIndex, fadeSeconds, originToken)
                         }
                     }
@@ -1155,7 +1195,7 @@ class MediaPlaybackService : Service() {
                 override fun onAudioSessionIdChanged(audioSessionId: Int) {
                     if (promotedToken != playToken) return
                     val st = _playerState.value
-                    applyAudioFxSilently(incomingPlayer, activeFxController, st.fxMode, st.reverbIntensity)
+                    applyAudioFxSilently(incomingPlayer, activeFxController, st.fxMode, st.reverbIntensity, st.bassClarityBoost)
                 }
 
                 override fun onPlayerError(error: PlaybackException) {
@@ -1270,10 +1310,11 @@ class MediaPlaybackService : Service() {
                 if (!isPrepared) return@runOnMain
                 try {
                     if (!player.isPlaying) {
+                        audioRoutingManager.enforceMediaAudioRoutingMode()
                         player.volume = 1.0f
                         player.play()
                         val st = _playerState.value
-                        applyAudioFxSilently(player, activeFxController, st.fxMode, st.reverbIntensity)
+                        applyAudioFxSilently(player, activeFxController, st.fxMode, st.reverbIntensity, st.bassClarityBoost)
                         registerNoisyReceiver()
                         val pos = player.currentPosition.coerceAtLeast(0L)
                         _playerState.update {
@@ -1457,6 +1498,14 @@ class MediaPlaybackService : Service() {
     }
 
     private fun handleAutoNext() {
+        if (stopAfterCurrentTrack) {
+            stopAfterCurrentTrack = false
+            _playerState.update { it.copy(isPlaying = false, isBuffering = false, currentPositionMs = 0L) }
+            updateMediaSessionPlaybackState(PlaybackStateCompat.STATE_PAUSED, 0L)
+            _playerState.value.currentSong?.let { updateForegroundNotification(it, false, null) }
+            onSongFinishedCallback?.invoke()
+            return
+        }
         val state = _playerState.value
         when (state.repeatMode) {
             RepeatMode.ONE -> state.currentSong?.let { playSong(it, state.queue) }
@@ -1493,7 +1542,7 @@ class MediaPlaybackService : Service() {
                         updateMediaSessionPlaybackState(PlaybackStateCompat.STATE_PLAYING, pos)
 
                         val cfSec = st.crossfadeSeconds
-                        if (!isHoldingSeek && cfSec > 0 && !isCrossfading && effectiveDur > (cfSec * 1000L + 3000L)) {
+                        if (!stopAfterCurrentTrack && !isHoldingSeek && cfSec > 0 && !isCrossfading && effectiveDur > (cfSec * 1000L + 3000L)) {
                             val speed = st.fxMode.playbackSpeed.coerceAtLeast(0.5f)
                             val realRemainingMs = ((effectiveDur - pos).coerceAtLeast(0L) / speed).toLong()
                             if (realRemainingMs in 300L..(cfSec * 1000L)) {
@@ -1655,6 +1704,18 @@ class MediaPlaybackService : Service() {
         audioRoutingManager.selectAudioDevice(device)
     }
 
+    @OptIn(UnstableApi::class)
+    fun syncPreferredAudioDevice(deviceInfo: android.media.AudioDeviceInfo?) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M) {
+            runOnMain {
+                runCatching {
+                    activePlayer?.setPreferredAudioDevice(deviceInfo)
+                    standbyPlayer?.setPreferredAudioDevice(deviceInfo)
+                }
+            }
+        }
+    }
+
     private fun getCleanFile(localUri: String): File? {
         if (localUri.startsWith("http://", ignoreCase = true) ||
             localUri.startsWith("https://", ignoreCase = true) ||
@@ -1669,7 +1730,8 @@ class MediaPlaybackService : Service() {
     override fun onDestroy() {
         super.onDestroy()
         unregisterNoisyReceiver()
-        audioRoutingManager.release()
+        audioRoutingManager.removeHeadphonesDisconnectedListener(routingDisconnectedListener)
+        audioRoutingManager.removeRouteChangedListener(routingDeviceChangedListener)
         stopPlayback()
         activeFxController.releaseEffects()
         standbyFxController.releaseEffects()

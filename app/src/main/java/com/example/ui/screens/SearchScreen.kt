@@ -101,6 +101,9 @@ import com.example.util.LocalAppLanguage
 import com.example.util.appStrings
 import com.example.util.rememberUpgradeCopy
 import com.example.viewmodel.MusicViewModel
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 
 @Composable
 fun SearchScreen(
@@ -135,6 +138,7 @@ fun SearchScreen(
     onOpenSpotifyImport: () -> Unit = {},
     followedArtists: List<FollowedArtistEntity> = emptyList(),
     onToggleFollowArtist: (artistName: String, avatarUrl: String, genre: String) -> Unit = { _, _, _ -> },
+    onOpenArtistProfile: (artistName: String, avatarUrl: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -153,13 +157,20 @@ fun SearchScreen(
         onLoadSuggestions(false)
     }
 
-    val filteredLocalSongs = remember(query, allSongs) {
+    var filteredLocalSongs by remember { mutableStateOf(allSongs) }
+    LaunchedEffect(query, allSongs, selectedMode) {
         val clean = query.trim().lowercase()
-        if (clean.isBlank()) allSongs
-        else allSongs.filter {
-            it.title.lowercase().contains(clean) ||
-                it.artist.lowercase().contains(clean) ||
-                it.album.lowercase().contains(clean)
+        if (clean.isBlank()) {
+            filteredLocalSongs = allSongs
+        } else {
+            if (selectedMode == 2) delay(90L)
+            filteredLocalSongs = withContext(Dispatchers.Default) {
+                allSongs.filter {
+                    it.title.lowercase().contains(clean) ||
+                        it.artist.lowercase().contains(clean) ||
+                        it.album.lowercase().contains(clean)
+                }
+            }
         }
     }
 
@@ -541,14 +552,23 @@ fun SearchScreen(
                                             horizontalArrangement = Arrangement.spacedBy(10.dp),
                                             contentPadding = PaddingValues(horizontal = 2.dp, vertical = 4.dp)
                                         ) {
-                                            items(matchedSearchArtists, key = { "search_artist_${it.first}" }) { (canonId, artistName, sampleTrack) ->
+                                            items(
+                                                items = matchedSearchArtists,
+                                                key = { "search_artist_${it.first}" },
+                                                contentType = { "search_artist" }
+                                            ) { (canonId, artistName, sampleTrack) ->
                                                 val isFollowed = followedCanonicalIds.contains(canonId)
                                                 SearchArtistMiniCard(
                                                     artistName = artistName,
                                                     canonicalId = canonId,
                                                     fallbackCoverUrl = sampleTrack.thumbnailUrl,
                                                     isFollowed = isFollowed,
-                                                    onPlayTopTrack = { onPlayOnlineResult(sampleTrack) },
+                                                    onOpenProfile = { resolvedAvatar ->
+                                                        onOpenArtistProfile(
+                                                            artistName,
+                                                            resolvedAvatar.ifBlank { sampleTrack.thumbnailUrl }
+                                                        )
+                                                    },
                                                     onToggleFollow = { resolvedAvatar ->
                                                         onToggleFollowArtist(artistName, resolvedAvatar, "")
                                                     }
@@ -558,7 +578,11 @@ fun SearchScreen(
                                     }
                                 }
                             }
-                            items(ytSearchResults, key = { "res_${it.id.ifBlank { it.url }}" }) { item ->
+                            items(
+                                items = ytSearchResults,
+                                key = { "res_${it.id.ifBlank { it.url }}" },
+                                contentType = { "online_track" }
+                            ) { item ->
                                 val isFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(item.artist))
                                 OnlineTrackRow(
                                     item = item,
@@ -574,7 +598,10 @@ fun SearchScreen(
                                     isArtistFollowed = isFollowed,
                                     onToggleFollowArtist = {
                                         onToggleFollowArtist(item.artist, item.thumbnailUrl, "")
-                                    }
+                                    },
+                                    onArtistClick = if (!ArtistNormalizer.isUnknownArtist(item.artist)) {
+                                        { onOpenArtistProfile(item.artist, item.thumbnailUrl) }
+                                    } else null
                                 )
                             }
                         }
@@ -613,7 +640,11 @@ fun SearchScreen(
                                         contentPadding = PaddingValues(horizontal = 4.dp, vertical = 2.dp),
                                         horizontalArrangement = Arrangement.spacedBy(8.dp)
                                     ) {
-                                        items(recentSearches) { recentTerm ->
+                                        items(
+                                            items = recentSearches,
+                                            key = { "recent_$it" },
+                                            contentType = { "recent_chip" }
+                                        ) { recentTerm ->
                                             Surface(
                                                 onClick = {
                                                     query = recentTerm
@@ -741,7 +772,11 @@ fun SearchScreen(
                                     }
                                 }
                             } else {
-                                items(suggestedSongs, key = { "sug_${it.id.ifBlank { it.url }}" }) { item ->
+                                items(
+                                    items = suggestedSongs,
+                                    key = { "sug_${it.id.ifBlank { it.url }}" },
+                                    contentType = { "online_track" }
+                                ) { item ->
                                     val isFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(item.artist))
                                     OnlineTrackRow(
                                         item = item,
@@ -757,7 +792,10 @@ fun SearchScreen(
                                         isArtistFollowed = isFollowed,
                                         onToggleFollowArtist = {
                                             onToggleFollowArtist(item.artist, item.thumbnailUrl, "")
-                                        }
+                                        },
+                                        onArtistClick = if (!ArtistNormalizer.isUnknownArtist(item.artist)) {
+                                            { onOpenArtistProfile(item.artist, item.thumbnailUrl) }
+                                        } else null
                                     )
                                 }
                             }
@@ -1197,7 +1235,11 @@ fun SearchScreen(
 
                             // Playable YouTube Discovery Tracks
                             if (res.resolvedYouTubeTracks.isNotEmpty()) {
-                                items(res.resolvedYouTubeTracks, key = { "vibe_yt_${it.id.ifBlank { it.url }}" }) { track ->
+                                items(
+                                    items = res.resolvedYouTubeTracks,
+                                    key = { "vibe_yt_${it.id.ifBlank { it.url }}" },
+                                    contentType = { "online_track" }
+                                ) { track ->
                                     val isFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(track.artist))
                                     OnlineTrackRow(
                                         item = track,
@@ -1213,11 +1255,18 @@ fun SearchScreen(
                                         isArtistFollowed = isFollowed,
                                         onToggleFollowArtist = {
                                             onToggleFollowArtist(track.artist, track.thumbnailUrl, "")
-                                        }
+                                        },
+                                        onArtistClick = if (!ArtistNormalizer.isUnknownArtist(track.artist)) {
+                                            { onOpenArtistProfile(track.artist, track.thumbnailUrl) }
+                                        } else null
                                     )
                                 }
                             } else if (res.matchedLibrarySongs.isNotEmpty()) {
-                                items(res.matchedLibrarySongs, key = { "vibe_lib_${it.id}" }) { song ->
+                                items(
+                                    items = res.matchedLibrarySongs,
+                                    key = { "vibe_lib_${it.id}" },
+                                    contentType = { "local_song" }
+                                ) { song ->
                                     val isFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(song.artist))
                                     SongItemRow(
                                         song = song,
@@ -1236,7 +1285,10 @@ fun SearchScreen(
                                                 song.coverUri ?: song.artworkUrl ?: "",
                                                 ""
                                             )
-                                        }
+                                        },
+                                        onArtistClick = if (!ArtistNormalizer.isUnknownArtist(song.artist)) {
+                                            { onOpenArtistProfile(song.artist, song.coverUri ?: song.artworkUrl ?: "") }
+                                        } else null
                                     )
                                 }
                             } else {
@@ -1275,7 +1327,11 @@ fun SearchScreen(
                         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, top = 4.dp, bottom = 130.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(filteredLocalSongs, key = { "local_${it.id}" }) { song ->
+                        items(
+                            items = filteredLocalSongs,
+                            key = { "local_${it.id}" },
+                            contentType = { "local_song" }
+                        ) { song ->
                             val isFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(song.artist))
                             SongItemRow(
                                 song = song,
@@ -1294,7 +1350,10 @@ fun SearchScreen(
                                         song.coverUri ?: song.artworkUrl ?: "",
                                         ""
                                     )
-                                }
+                                },
+                                onArtistClick = if (!ArtistNormalizer.isUnknownArtist(song.artist)) {
+                                    { onOpenArtistProfile(song.artist, song.coverUri ?: song.artworkUrl ?: "") }
+                                } else null
                             )
                         }
                     }
@@ -1317,7 +1376,8 @@ private fun OnlineTrackRow(
     onAddToPlaylist: (Song) -> Unit = {},
     onShareLyricCard: (Song) -> Unit = {},
     isArtistFollowed: Boolean = false,
-    onToggleFollowArtist: (() -> Unit)? = null
+    onToggleFollowArtist: (() -> Unit)? = null,
+    onArtistClick: (() -> Unit)? = null
 ) {
     val strings = appStrings()
     val language = LocalAppLanguage.current
@@ -1430,6 +1490,7 @@ private fun OnlineTrackRow(
                     overflow = TextOverflow.Ellipsis
                 )
                 Spacer(modifier = Modifier.height(3.dp))
+                val canOpenArtist = !isBufferingThis && onArtistClick != null && !ArtistNormalizer.isUnknownArtist(item.artist)
                 Text(
                     text = if (isBufferingThis) {
                         playerState.streamPreparationStatus?.takeIf { it.isNotBlank() } ?: strings.searchStatusDownloading
@@ -1444,7 +1505,16 @@ private fun OnlineTrackRow(
                     ),
                     color = if (isBufferingThis) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     maxLines = 1,
-                    overflow = TextOverflow.Ellipsis
+                    overflow = TextOverflow.Ellipsis,
+                    modifier = if (canOpenArtist) {
+                        Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable { onArtistClick?.invoke() }
+                            .padding(vertical = 2.dp)
+                            .testTag("online_artist_click_${item.id}")
+                    } else {
+                        Modifier
+                    }
                 )
             }
 
@@ -1627,7 +1697,7 @@ private fun SearchArtistMiniCard(
     canonicalId: String,
     fallbackCoverUrl: String,
     isFollowed: Boolean,
-    onPlayTopTrack: () -> Unit,
+    onOpenProfile: (resolvedAvatar: String) -> Unit,
     onToggleFollow: (resolvedAvatar: String) -> Unit
 ) {
     val strings = appStrings()
@@ -1650,7 +1720,7 @@ private fun SearchArtistMiniCard(
     }
 
     Surface(
-        onClick = onPlayTopTrack,
+        onClick = { onOpenProfile(avatarUrl) },
         shape = RoundedCornerShape(16.dp),
         color = MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.88f),
         border = BorderStroke(

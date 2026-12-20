@@ -1,5 +1,6 @@
 package com.example.ui.screens
 
+import android.widget.Toast
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -26,6 +27,8 @@ import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.DownloadDone
 import androidx.compose.material.icons.filled.Favorite
+import androidx.compose.material.icons.filled.Group
+import androidx.compose.material.icons.filled.GroupAdd
 import androidx.compose.material.icons.filled.PersonAdd
 import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.PlaylistPlay
@@ -38,6 +41,7 @@ import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
@@ -66,6 +70,7 @@ import com.example.data.db.FollowedArtistEntity
 import com.example.model.AudioScanResult
 import com.example.model.PlayerState
 import com.example.model.Playlist
+import com.example.model.SharedPlaylist
 import com.example.model.Song
 import com.example.ui.components.SongArtwork
 import com.example.ui.components.SongItemRow
@@ -74,6 +79,7 @@ import com.example.util.ArtistImageResolver
 import com.example.util.ArtistNormalizer
 import com.example.util.LocalAppLanguage
 import com.example.util.appStrings
+import com.example.util.rememberSocialUpdateCopy
 import com.example.util.rememberUpgradeCopy
 
 private data class DeduplicatedArtistGroup(
@@ -104,18 +110,26 @@ fun LibraryScreen(
     onScanStorage: () -> Unit,
     followedArtists: List<FollowedArtistEntity> = emptyList(),
     onToggleFollowArtist: (artistName: String, avatarUrl: String, genre: String) -> Unit = { _, _, _ -> },
+    sharedPlaylists: List<SharedPlaylist> = emptyList(),
+    onOpenSharedPlaylist: (SharedPlaylist) -> Unit = {},
+    onJoinSharedPlaylistByCode: (String, (Result<SharedPlaylist>) -> Unit) -> Unit = { _, _ -> },
+    onOpenArtistProfile: (artistName: String, avatarUrl: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
     val context = LocalContext.current
     val language = LocalAppLanguage.current
     val copy = rememberUpgradeCopy(language)
+    val socialCopy = rememberSocialUpdateCopy(language)
     val followedCanonicalIds = remember(followedArtists) {
         followedArtists.map { ArtistNormalizer.canonicalArtistId(it.artistName) }.toSet()
     }
     var selectedTab by remember(initialFilterTab) { mutableIntStateOf(initialFilterTab) }
     var showCreatePlaylistDialog by remember { mutableStateOf(false) }
     var newPlaylistName by remember { mutableStateOf("") }
+    var showJoinPlaylistDialog by remember { mutableStateOf(false) }
+    var joinCodeDraft by remember { mutableStateOf("") }
+    var isJoiningPlaylist by remember { mutableStateOf(false) }
 
     // Deduplicated bilingual artist groups keyed strictly by canonicalArtistId
     val artistGroups = remember(allSongs, language) {
@@ -338,14 +352,18 @@ fun LibraryScreen(
             "${strings.tabAllSongs} (${allSongs.size})",
             "${strings.navDownloads} (${downloadedSongs.size})",
             "${strings.tabFavorites} (${favoriteSongs.size})",
-            "${strings.tabPlaylists} (${playlists.size})",
+            "${strings.tabPlaylists} (${playlists.size + sharedPlaylists.size})",
             "$artistsTabLabel (${artistGroups.size})"
         )
         LazyRow(
             contentPadding = PaddingValues(horizontal = 16.dp, vertical = 12.dp),
             horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            items(filterLabels.indices.toList()) { idx ->
+            items(
+                items = filterLabels.indices.toList(),
+                key = { idx -> "filter_$idx" },
+                contentType = { "filter_chip" }
+            ) { idx ->
                 val isSelected = selectedTab == idx
                 Surface(
                     onClick = { selectedTab = idx },
@@ -380,19 +398,56 @@ fun LibraryScreen(
                     modifier = Modifier.fillMaxSize()
                 ) {
                     item {
-                        Button(
-                            onClick = {
-                                newPlaylistName = ""
-                                showCreatePlaylistDialog = true
-                            },
-                            shape = RoundedCornerShape(14.dp),
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .testTag("library_create_playlist_btn")
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
                         ) {
-                            Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
-                            Spacer(modifier = Modifier.width(6.dp))
-                            Text(strings.createPlaylistBtn, fontWeight = FontWeight.Bold)
+                            Button(
+                                onClick = {
+                                    newPlaylistName = ""
+                                    showCreatePlaylistDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .height(48.dp)
+                                    .testTag("library_create_playlist_btn")
+                            ) {
+                                Icon(Icons.Default.Add, contentDescription = null, modifier = Modifier.size(18.dp))
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = strings.createPlaylistBtn,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis
+                                )
+                            }
+
+                            OutlinedButton(
+                                onClick = {
+                                    joinCodeDraft = ""
+                                    showJoinPlaylistDialog = true
+                                },
+                                shape = RoundedCornerShape(14.dp),
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)),
+                                modifier = Modifier
+                                    .height(48.dp)
+                                    .testTag("library_join_playlist_btn")
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Default.GroupAdd,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                                Spacer(modifier = Modifier.width(6.dp))
+                                Text(
+                                    text = socialCopy.joinPlaylistBtn,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1
+                                )
+                            }
                         }
                     }
 
@@ -451,7 +506,103 @@ fun LibraryScreen(
                         }
                     }
 
-                    if (playlists.isEmpty()) {
+                    if (sharedPlaylists.isNotEmpty()) {
+                        item {
+                            Text(
+                                text = socialCopy.sharedPlaylistsSectionTitle,
+                                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.ExtraBold),
+                                color = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.padding(top = 6.dp, bottom = 2.dp)
+                            )
+                        }
+                        items(
+                            items = sharedPlaylists,
+                            key = { "shared_pl_${it.id}" },
+                            contentType = { "shared_playlist" }
+                        ) { sp ->
+                            Surface(
+                                onClick = { onOpenSharedPlaylist(sp) },
+                                shape = RoundedCornerShape(16.dp),
+                                color = MaterialTheme.colorScheme.surfaceContainerHigh,
+                                border = BorderStroke(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.30f)),
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("library_shared_playlist_${sp.id}")
+                            ) {
+                                Row(
+                                    modifier = Modifier.padding(14.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .size(48.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.22f)),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        val firstArt = sp.coverUri.ifBlank {
+                                            sp.tracks.firstOrNull { it.coverUri.isNotBlank() }?.coverUri.orEmpty()
+                                        }
+                                        if (firstArt.isNotBlank()) {
+                                            SongArtwork(
+                                                coverUri = firstArt,
+                                                songId = sp.id.hashCode().toLong(),
+                                                size = 48.dp,
+                                                shapeRadius = 12.dp
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Default.Group,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary,
+                                                modifier = Modifier.size(26.dp)
+                                            )
+                                        }
+                                    }
+                                    Spacer(modifier = Modifier.width(12.dp))
+                                    Column(modifier = Modifier.weight(1f)) {
+                                        Row(verticalAlignment = Alignment.CenterVertically) {
+                                            Text(
+                                                text = sp.name,
+                                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
+                                                color = Color.White,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis,
+                                                modifier = Modifier.weight(1f, fill = false)
+                                            )
+                                            Spacer(modifier = Modifier.width(6.dp))
+                                            Surface(
+                                                shape = RoundedCornerShape(8.dp),
+                                                color = MaterialTheme.colorScheme.primary.copy(alpha = 0.18f)
+                                            ) {
+                                                Text(
+                                                    text = socialCopy.sharedPlaylistBadge,
+                                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                                    color = MaterialTheme.colorScheme.primary,
+                                                    modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp)
+                                                )
+                                            }
+                                        }
+                                        Spacer(modifier = Modifier.height(2.dp))
+                                        Text(
+                                            text = "${socialCopy.collaborativeMeta(sp.memberUids.size)} • ${strings.songsCount(sp.tracks.size)}",
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis
+                                        )
+                                    }
+                                    Icon(
+                                        imageVector = Icons.AutoMirrored.Filled.KeyboardArrowRight,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary
+                                    )
+                                }
+                            }
+                        }
+                    }
+
+                    if (playlists.isEmpty() && sharedPlaylists.isEmpty()) {
                         item {
                             Box(
                                 modifier = Modifier
@@ -466,8 +617,12 @@ fun LibraryScreen(
                                 )
                             }
                         }
-                    } else {
-                        items(playlists, key = { "pl_${it.id}" }) { playlist ->
+                    } else if (playlists.isNotEmpty()) {
+                        items(
+                            items = playlists,
+                            key = { "pl_${it.id}" },
+                            contentType = { "playlist" }
+                        ) { playlist ->
                             Surface(
                                 onClick = { onOpenPlaylist(playlist) },
                                 shape = RoundedCornerShape(16.dp),
@@ -537,7 +692,11 @@ fun LibraryScreen(
                         verticalArrangement = Arrangement.spacedBy(10.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(artistGroups, key = { "artist_${it.canonicalId}" }) { group ->
+                        items(
+                            items = artistGroups,
+                            key = { "artist_${it.canonicalId}" },
+                            contentType = { "artist_group" }
+                        ) { group ->
                             val isFollowed = followedCanonicalIds.contains(group.canonicalId)
                             val savedAvatar = remember(followedArtists, group.canonicalId) {
                                 followedArtists.firstOrNull {
@@ -568,10 +727,18 @@ fun LibraryScreen(
                                 }
                             }
                             Surface(
-                                onClick = { onPlaySong(group.songs.first(), group.songs) },
+                                onClick = {
+                                    if (!ArtistNormalizer.isUnknownArtist(group.displayName)) {
+                                        onOpenArtistProfile(group.displayName, artistAvatar)
+                                    } else {
+                                        onPlaySong(group.songs.first(), group.songs)
+                                    }
+                                },
                                 shape = RoundedCornerShape(16.dp),
                                 color = MaterialTheme.colorScheme.surfaceContainer,
-                                modifier = Modifier.fillMaxWidth()
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .testTag("library_artist_card_${group.canonicalId}")
                             ) {
                                 Row(
                                     modifier = Modifier.padding(12.dp),
@@ -690,7 +857,11 @@ fun LibraryScreen(
                         contentPadding = PaddingValues(start = 8.dp, end = 8.dp, bottom = 120.dp),
                         modifier = Modifier.fillMaxSize()
                     ) {
-                        items(displayedSongs, key = { "lib_${it.id}" }) { song ->
+                        items(
+                            items = displayedSongs,
+                            key = { "lib_${it.id}" },
+                            contentType = { "library_song" }
+                        ) { song ->
                             val artistFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(song.artist))
                             SongItemRow(
                                 song = song,
@@ -709,7 +880,10 @@ fun LibraryScreen(
                                         song.coverUri ?: song.artworkUrl ?: "",
                                         ""
                                     )
-                                }
+                                },
+                                onArtistClick = if (!ArtistNormalizer.isUnknownArtist(song.artist)) {
+                                    { onOpenArtistProfile(song.artist, song.coverUri ?: song.artworkUrl ?: "") }
+                                } else null
                             )
                         }
                     }
@@ -746,6 +920,68 @@ fun LibraryScreen(
             },
             dismissButton = {
                 TextButton(onClick = { showCreatePlaylistDialog = false }) {
+                    Text(strings.cancel)
+                }
+            }
+        )
+    }
+
+    if (showJoinPlaylistDialog) {
+        AlertDialog(
+            onDismissRequest = { if (!isJoiningPlaylist) showJoinPlaylistDialog = false },
+            title = { Text(socialCopy.joinPlaylistDialogTitle, fontWeight = FontWeight.Bold) },
+            text = {
+                OutlinedTextField(
+                    value = joinCodeDraft,
+                    onValueChange = { joinCodeDraft = it },
+                    label = { Text(socialCopy.joinPlaylistCodeLabel) },
+                    singleLine = true,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .testTag("join_playlist_code_input")
+                )
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        val trimmed = joinCodeDraft.trim()
+                        if (trimmed.isNotBlank() && !isJoiningPlaylist) {
+                            isJoiningPlaylist = true
+                            onJoinSharedPlaylistByCode(trimmed) { res ->
+                                isJoiningPlaylist = false
+                                res.onSuccess { joinedPlaylist ->
+                                    Toast.makeText(
+                                        context,
+                                        socialCopy.joinPlaylistSuccess(joinedPlaylist.name),
+                                        Toast.LENGTH_SHORT
+                                    ).show()
+                                    showJoinPlaylistDialog = false
+                                }.onFailure { err ->
+                                    val msg = err.localizedMessage?.takeIf { it.isNotBlank() } ?: socialCopy.joinPlaylistNotFound
+                                    Toast.makeText(context, msg, Toast.LENGTH_SHORT).show()
+                                }
+                            }
+                        }
+                    },
+                    enabled = joinCodeDraft.isNotBlank() && !isJoiningPlaylist,
+                    modifier = Modifier.testTag("confirm_join_playlist_btn")
+                ) {
+                    if (isJoiningPlaylist) {
+                        CircularProgressIndicator(
+                            modifier = Modifier.size(16.dp),
+                            strokeWidth = 2.dp,
+                            color = MaterialTheme.colorScheme.onPrimary
+                        )
+                    } else {
+                        Text(socialCopy.joinPlaylistBtn)
+                    }
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = { showJoinPlaylistDialog = false },
+                    enabled = !isJoiningPlaylist
+                ) {
                     Text(strings.cancel)
                 }
             }

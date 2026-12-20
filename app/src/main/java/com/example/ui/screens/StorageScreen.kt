@@ -342,7 +342,11 @@ fun StorageScreen(
                     }
                 }
             } else {
-                items(downloadedSongs) { song ->
+                items(
+                    items = downloadedSongs,
+                    key = { "st_${it.id}" },
+                    contentType = { "storage_song" }
+                ) { song ->
                     Card(
                         modifier = Modifier.fillMaxWidth(),
                         shape = RoundedCornerShape(12.dp),

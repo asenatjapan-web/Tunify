@@ -55,6 +55,23 @@ class YouTubeSearchEngine(
         val timestampMs: Long
     )
 
+    data class ArtistSpotlightInfo(
+        val artistName: String,
+        val avatarUrl: String = "",
+        val subscriberCountText: String? = null,
+        val descriptionSnippet: String? = null,
+        val isVerified: Boolean = false,
+        val channelId: String? = null
+    )
+
+    data class ArtistProfileData(
+        val artistName: String,
+        val spotlight: ArtistSpotlightInfo? = null,
+        val popularTracks: List<YouTubeSearchResult> = emptyList(),
+        val latestReleases: List<YouTubeSearchResult> = emptyList(),
+        val latestSingle: YouTubeSearchResult? = null
+    )
+
     companion object {
         private const val TAG = "YouTubeSearchEngine"
         private const val CACHE_TTL_MS = 10L * 60L * 1000L // 10 minutes
@@ -64,15 +81,16 @@ class YouTubeSearchEngine(
         // Shared across instances so repeated searches from Search, Follows, or AI Vibe hit 0ms cache
         private val searchCache = ConcurrentHashMap<String, CacheEntry>()
         private val artistAvatarCache = ConcurrentHashMap<String, String>()
+        private val artistSpotlightCache = ConcurrentHashMap<String, ArtistSpotlightInfo>()
+        private val artistProfileCache = ConcurrentHashMap<String, Pair<Long, ArtistProfileData>>()
 
         @Volatile
         private var fastestHealthySource: String = "innertube"
 
         private val PIPED_SEARCH_MIRRORS = listOf(
-            "https://pipedapi.kavin.rocks",
-            "https://pipedapi.adminforge.de",
             "https://api.piped.private.coffee",
-            "https://pipedapi.r4fo.com"
+            "https://pipedapi.ducks.party",
+            "https://pipedapi.leptons.xyz"
         )
 
         private val INVIDIOUS_SEARCH_MIRRORS = listOf(
@@ -137,12 +155,13 @@ class YouTubeSearchEngine(
      */
     suspend fun searchRawCandidates(
         query: String,
-        resultType: MusicResultType = MusicResultType.SONGS
+        resultType: MusicResultType = MusicResultType.SONGS,
+        preserveExactQuery: Boolean = false
     ): List<RawSearchCandidate> = withContext(Dispatchers.IO) {
         val cleanQuery = query.trim()
         if (cleanQuery.isBlank()) return@withContext emptyList()
 
-        val cacheKey = "${resultType.name}|${cleanQuery.lowercase()}"
+        val cacheKey = "${resultType.name}|${if (preserveExactQuery) "exact|" else ""}${cleanQuery.lowercase()}"
         val now = System.currentTimeMillis()
         searchCache[cacheKey]?.let { entry ->
             if (now - entry.timestampMs < CACHE_TTL_MS && entry.rawCandidates.isNotEmpty()) {
@@ -150,7 +169,7 @@ class YouTubeSearchEngine(
             }
         }
 
-        val raw = fetchRawCandidatesFast(cleanQuery, resultType)
+        val raw = fetchRawCandidatesFast(cleanQuery, resultType, preserveExactQuery)
         val ranked = SearchRanker.filterAndRank(raw, cleanQuery, resultType)
         if (ranked.isNotEmpty()) {
             searchCache[cacheKey] = CacheEntry(
@@ -361,7 +380,389 @@ class YouTubeSearchEngine(
         return bestUrl
     }
 
-    internal fun normalizeAvatarUrl(raw: String?): String {
+    /**
+     * Fetches real artist metadata from YouTube's official channel search (`channelRenderer`)
+     * for the Spotify-style "About the Artist" card: high-res avatar, verified badge, subscriber count, and bio snippet.
+     */
+    suspend fun fetchArtistSpotlight(artistName: String): ArtistSpotlightInfo? = withContext(Dispatchers.IO) {
+        val clean = artistName
+            .replace(Regex("""\((?:feat|ft|with|official|audio|remix).*?\)|\[.*?\]""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (clean.isBlank() || com.example.util.ArtistNormalizer.isUnknownArtist(clean)) return@withContext null
+
+        val key = clean.lowercase()
+        artistSpotlightCache[key]?.let { return@withContext it }
+
+        val canonicalQuery = com.example.util.ArtistNormalizer.canonicalArtistId(clean)
+        val spotlight = runCatching {
+            withTimeoutOrNull(4500L) {
+                fetchInnerTubeChannelSpotlight(query = clean, canonicalQuery = canonicalQuery)
+            }
+        }.getOrNull()
+
+        if (spotlight != null) {
+            artistSpotlightCache[key] = spotlight
+            if (spotlight.avatarUrl.isNotBlank()) {
+                artistAvatarCache[key] = spotlight.avatarUrl
+            }
+            return@withContext spotlight
+        }
+
+        val fallbackAvatar = fetchYouTubeArtistAvatar(clean).orEmpty()
+        if (fallbackAvatar.isNotBlank()) {
+            val info = ArtistSpotlightInfo(
+                artistName = clean,
+                avatarUrl = fallbackAvatar,
+                isVerified = false
+            )
+            artistSpotlightCache[key] = info
+            return@withContext info
+        }
+        null
+    }
+
+    /**
+     * Loads full Spotify-style Artist Profile data:
+     * - Official channel spotlight (high-res avatar, verified badge, subscribers, bio, channelId)
+     * - Ranked original Popular tracks
+     * - Chronological Latest Releases directly from the artist's YouTube channel Videos tab
+     *   (filtering out fan remixes, covers, slowed versions, and shorts)
+     */
+    suspend fun fetchArtistProfile(artistName: String): ArtistProfileData = withContext(Dispatchers.IO) {
+        val clean = artistName
+            .replace(Regex("""\((?:feat|ft|with|official|audio|remix).*?\)|\[.*?\]""", RegexOption.IGNORE_CASE), "")
+            .trim()
+        if (clean.isBlank() || com.example.util.ArtistNormalizer.isUnknownArtist(clean)) {
+            return@withContext ArtistProfileData(artistName = artistName.trim())
+        }
+
+        val cacheKey = clean.lowercase()
+        val now = System.currentTimeMillis()
+        artistProfileCache[cacheKey]?.let { (cachedAt, cachedData) ->
+            if (now - cachedAt < CACHE_TTL_MS &&
+                (cachedData.popularTracks.isNotEmpty() || cachedData.latestReleases.isNotEmpty())
+            ) {
+                return@withContext cachedData
+            }
+        }
+
+        coroutineScope {
+            val spotlightDeferred = async { runCatching { fetchArtistSpotlight(clean) }.getOrNull() }
+            val popularDeferred = async {
+                runCatching {
+                    search("$clean official audio", MusicResultType.SONGS).getOrDefault(emptyList())
+                }.getOrDefault(emptyList())
+            }
+            val latestSearchFallbackDeferred = async {
+                runCatching {
+                    search("$clean new song", MusicResultType.SONGS).getOrDefault(emptyList())
+                }.getOrDefault(emptyList())
+            }
+
+            val spotlight = spotlightDeferred.await()
+            val popularRaw = popularDeferred.await()
+            val cleanCanon = com.example.util.ArtistNormalizer.canonicalArtistId(clean)
+
+            val popularSorted = popularRaw
+                .distinctBy { it.id.ifBlank { it.url } }
+                .sortedByDescending { item ->
+                    val artCanon = com.example.util.ArtistNormalizer.canonicalArtistId(item.artist)
+                    val titleMatch = item.title.contains(clean, ignoreCase = true)
+                    when {
+                        cleanCanon.isNotBlank() && (artCanon == cleanCanon || artCanon.contains(cleanCanon) || cleanCanon.contains(artCanon)) -> 2
+                        titleMatch -> 1
+                        else -> 0
+                    }
+                }
+                .take(15)
+
+            val channelUploads = spotlight?.channelId?.takeIf { it.isNotBlank() }?.let { cid ->
+                runCatching {
+                    withTimeoutOrNull(4500L) {
+                        fetchChannelLatestVideos(cid, spotlight.artistName.ifBlank { clean })
+                    }.orEmpty()
+                }.getOrDefault(emptyList())
+            }.orEmpty()
+
+            val fallbackReleases = (latestSearchFallbackDeferred.await() + popularSorted)
+                .distinctBy { it.id.ifBlank { it.url } }
+
+            val finalLatest = if (channelUploads.isNotEmpty()) {
+                channelUploads.take(15)
+            } else {
+                fallbackReleases.take(15)
+            }
+
+            val finalPopular = popularSorted.ifEmpty { finalLatest.take(10) }
+            val latestSingle = finalLatest.firstOrNull() ?: finalPopular.firstOrNull()
+
+            val profile = ArtistProfileData(
+                artistName = spotlight?.artistName?.ifBlank { clean } ?: clean,
+                spotlight = spotlight,
+                popularTracks = finalPopular,
+                latestReleases = finalLatest,
+                latestSingle = latestSingle
+            )
+            if (finalPopular.isNotEmpty() || finalLatest.isNotEmpty()) {
+                artistProfileCache[cacheKey] = System.currentTimeMillis() to profile
+            }
+            profile
+        }
+    }
+
+    private suspend fun fetchChannelLatestVideos(
+        channelId: String,
+        artistName: String
+    ): List<YouTubeSearchResult> {
+        val payload = JSONObject().apply {
+            put("browseId", channelId)
+            put("params", "EgZ2aWRlb3PyBgQKAjoA") // Official Channel "Videos" chronological newest-first
+            put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20240726.00.00")
+                        put("hl", "en")
+                        put("gl", "EG")
+                    }
+                )
+            )
+        }
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/browse?prettyPrint=false")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .header("User-Agent", userAgent)
+            .header("Content-Type", "application/json")
+            .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+            .header("Origin", "https://www.youtube.com")
+            .build()
+
+        val body = executeCancellableString(request) ?: return emptyList()
+        return parseInnerTubeChannelBrowseJson(JSONObject(body), artistName)
+    }
+
+    internal fun parseInnerTubeChannelBrowseJson(
+        root: JSONObject,
+        artistName: String
+    ): List<YouTubeSearchResult> {
+        val chronological = mutableListOf<YouTubeSearchResult>()
+        val seenIds = mutableSetOf<String>()
+
+        fun processVideoObj(video: JSONObject) {
+            val videoId = video.optString("videoId", "").trim()
+            if (videoId.length != 11 || !seenIds.add(videoId)) return
+
+            // Skip Shorts / Reels explicitly
+            if (video.optJSONObject("navigationEndpoint")?.has("reelWatchEndpoint") == true) return
+
+            val titleObj = video.optJSONObject("title")
+            val rawTitle = titleObj?.optString("simpleText").orEmpty().ifBlank {
+                val runs = titleObj?.optJSONArray("runs")
+                buildString {
+                    if (runs != null) {
+                        for (r in 0 until runs.length()) {
+                            append(runs.optJSONObject(r)?.optString("text").orEmpty())
+                        }
+                    }
+                }
+            }.trim()
+            if (rawTitle.isBlank()) return
+
+            // Duration check: exclude shorts (< 60s) and long live sets/compilations (> 10m)
+            var durationText = video.optJSONObject("lengthText")?.optString("simpleText").orEmpty().trim()
+            if (durationText.isBlank()) {
+                val overlays = video.optJSONArray("thumbnailOverlays")
+                if (overlays != null) {
+                    for (k in 0 until overlays.length()) {
+                        val overlayTime = overlays.optJSONObject(k)
+                            ?.optJSONObject("thumbnailOverlayTimeStatusRenderer")
+                        val style = overlayTime?.optString("style").orEmpty()
+                        if (style.equals("SHORTS", ignoreCase = true)) return
+                        val text = overlayTime?.optJSONObject("text")?.optString("simpleText").orEmpty().trim()
+                        if (text.isNotBlank()) {
+                            durationText = text
+                            break
+                        }
+                    }
+                }
+            }
+            val durationSec = SearchRanker.parseDurationTextToSeconds(durationText)
+            if (durationSec in 1L..59L || durationSec > 600L) return
+
+            // Filter out unwanted fan remixes / covers / slowed / live unless artist name itself implies it
+            if (SearchRanker.hasUnrequestedVariant(rawTitle, artistName, artistName)) return
+
+            val thumbs = video.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+            val thumbUrl = if (thumbs != null && thumbs.length() > 0) {
+                normalizeAvatarUrl(thumbs.optJSONObject(thumbs.length() - 1)?.optString("url"))
+            } else {
+                "https://i.ytimg.com/vi/$videoId/hqdefault.jpg"
+            }.ifBlank { "https://i.ytimg.com/vi/$videoId/hqdefault.jpg" }
+
+            val cand = RawSearchCandidate(
+                videoId = videoId,
+                rawTitle = rawTitle,
+                rawChannel = artistName,
+                durationSeconds = durationSec,
+                durationText = durationText.ifBlank { SearchRanker.formatSeconds(durationSec) },
+                thumbnailUrl = thumbUrl,
+                isOfficialArtistChannel = true,
+                isVerifiedChannel = true
+            )
+            chronological.add(SearchRanker.toDisplayResult(cand, MusicResultType.SONGS))
+        }
+
+        fun walkJson(node: Any?) {
+            when (node) {
+                is JSONObject -> {
+                    node.optJSONObject("videoRenderer")?.let { processVideoObj(it) }
+                    node.optJSONObject("gridVideoRenderer")?.let { processVideoObj(it) }
+                    val keys = node.keys()
+                    while (keys.hasNext()) {
+                        val k = keys.next()
+                        if (k != "videoRenderer" && k != "gridVideoRenderer") {
+                            walkJson(node.opt(k))
+                        }
+                    }
+                }
+                is JSONArray -> {
+                    for (i in 0 until node.length()) {
+                        walkJson(node.opt(i))
+                    }
+                }
+            }
+        }
+
+        walkJson(root.optJSONObject("contents"))
+        return chronological
+    }
+
+    private suspend fun fetchInnerTubeChannelSpotlight(
+        query: String,
+        canonicalQuery: String
+    ): ArtistSpotlightInfo? {
+        val payload = JSONObject().apply {
+            put("query", query)
+            put("params", "EgIQAg%3D%3D")
+            put(
+                "context",
+                JSONObject().put(
+                    "client",
+                    JSONObject().apply {
+                        put("clientName", "WEB")
+                        put("clientVersion", "2.20240726.00.00")
+                        put("hl", "en")
+                        put("gl", "EG")
+                    }
+                )
+            )
+        }
+        val request = Request.Builder()
+            .url("https://www.youtube.com/youtubei/v1/search?prettyPrint=false")
+            .post(payload.toString().toRequestBody(JSON_MEDIA))
+            .header("User-Agent", userAgent)
+            .header("Content-Type", "application/json")
+            .header("Accept-Language", "ar,en-US;q=0.9,en;q=0.8")
+            .header("Origin", "https://www.youtube.com")
+            .build()
+
+        val body = executeCancellableString(request) ?: return null
+        val root = JSONObject(body)
+        val contents = root.optJSONObject("contents")
+            ?.optJSONObject("twoColumnSearchResultsRenderer")
+            ?.optJSONObject("primaryContents")
+            ?.optJSONObject("sectionListRenderer")
+            ?.optJSONArray("contents")
+            ?: return null
+
+        var bestInfo: ArtistSpotlightInfo? = null
+        var bestScore = Int.MIN_VALUE
+
+        for (i in 0 until contents.length()) {
+            val items = contents.optJSONObject(i)
+                ?.optJSONObject("itemSectionRenderer")
+                ?.optJSONArray("contents")
+                ?: continue
+
+            for (j in 0 until items.length()) {
+                val channel = items.optJSONObject(j)?.optJSONObject("channelRenderer") ?: continue
+                val channelTitle = channel.optJSONObject("title")?.optString("simpleText").orEmpty()
+                    .ifBlank {
+                        channel.optJSONObject("title")?.optJSONArray("runs")?.optJSONObject(0)?.optString("text").orEmpty()
+                    }
+                    .trim()
+                val thumbs = channel.optJSONObject("thumbnail")?.optJSONArray("thumbnails")
+                val rawThumb = if (thumbs != null && thumbs.length() > 0) {
+                    thumbs.optJSONObject(thumbs.length() - 1)?.optString("url").orEmpty()
+                } else ""
+                val url = normalizeAvatarUrl(rawThumb, targetSize = 800)
+
+                val badges = channel.optJSONArray("ownerBadges")
+                var score = 50
+                var isVerified = false
+                if (badges != null) {
+                    for (b in 0 until badges.length()) {
+                        val style = badges.optJSONObject(b)
+                            ?.optJSONObject("metadataBadgeRenderer")
+                            ?.optString("style", "").orEmpty()
+                        if (style.contains("ARTIST", true)) {
+                            score += 60
+                            isVerified = true
+                        } else if (style.contains("VERIFIED", true)) {
+                            score += 30
+                            isVerified = true
+                        }
+                    }
+                }
+                val chanCanon = com.example.util.ArtistNormalizer.canonicalArtistId(channelTitle)
+                if (canonicalQuery.isNotBlank() && chanCanon == canonicalQuery) score += 80
+                else if (canonicalQuery.isNotBlank() && (chanCanon.contains(canonicalQuery) || canonicalQuery.contains(chanCanon))) score += 35
+
+                val subsText = channel.optJSONObject("subscriberCountText")?.optString("simpleText").orEmpty()
+                    .ifBlank {
+                        channel.optJSONObject("videoCountText")?.optString("simpleText").orEmpty()
+                    }
+                    .trim()
+                    .takeIf { it.isNotBlank() }
+
+                val descRuns = channel.optJSONObject("descriptionSnippet")?.optJSONArray("runs")
+                val descText = if (descRuns != null) {
+                    buildString {
+                        for (r in 0 until descRuns.length()) {
+                            append(descRuns.optJSONObject(r)?.optString("text").orEmpty())
+                        }
+                    }.trim().takeIf { it.isNotBlank() }
+                } else null
+
+                val resolvedChannelId = channel.optString("channelId", "").trim()
+                    .ifBlank {
+                        channel.optJSONObject("navigationEndpoint")
+                            ?.optJSONObject("browseEndpoint")
+                            ?.optString("browseId", "")
+                            .orEmpty()
+                            .trim()
+                    }
+                    .takeIf { it.isNotBlank() }
+
+                if (score > bestScore && (url.isNotBlank() || subsText != null || descText != null)) {
+                    bestScore = score
+                    bestInfo = ArtistSpotlightInfo(
+                        artistName = channelTitle.ifBlank { query },
+                        avatarUrl = url,
+                        subscriberCountText = subsText,
+                        descriptionSnippet = descText,
+                        isVerified = isVerified,
+                        channelId = resolvedChannelId
+                    )
+                }
+            }
+        }
+        return bestInfo
+    }
+
+    internal fun normalizeAvatarUrl(raw: String?, targetSize: Int = 400): String {
         val trimmed = raw?.trim().orEmpty()
         if (trimmed.isBlank()) return ""
         val withScheme = when {
@@ -369,7 +770,7 @@ class YouTubeSearchEngine(
             trimmed.startsWith("http://") -> trimmed.replaceFirst("http://", "https://")
             else -> trimmed
         }
-        return withScheme.replace(Regex("""=s\d+-c-"""), "=s400-c-")
+        return withScheme.replace(Regex("""=s\d+-c-"""), "=s$targetSize-c-")
     }
 
     private fun buildRefinedQuery(cleanQuery: String, resultType: MusicResultType): String {
@@ -411,9 +812,10 @@ class YouTubeSearchEngine(
      */
     private suspend fun fetchRawCandidatesFast(
         cleanQuery: String,
-        resultType: MusicResultType
+        resultType: MusicResultType,
+        preserveExactQuery: Boolean = false
     ): List<RawSearchCandidate> = coroutineScope {
-        val refinedQuery = buildRefinedQuery(cleanQuery, resultType)
+        val refinedQuery = if (preserveExactQuery) cleanQuery else buildRefinedQuery(cleanQuery, resultType)
 
         // Build ordered racing tasks: prioritize fastest healthy source + InnerTube + top Piped/Invidious mirrors
         val racers = mutableListOf<Pair<String, suspend () -> List<RawSearchCandidate>>>()

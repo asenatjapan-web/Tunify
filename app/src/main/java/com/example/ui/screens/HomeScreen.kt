@@ -44,6 +44,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.draw.drawWithCache
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
@@ -57,9 +58,11 @@ import coil.compose.AsyncImage
 import com.example.R
 import com.example.data.db.FollowedArtistEntity
 import com.example.model.AppReleaseInfo
+import com.example.model.BroadcastNotification
 import com.example.model.PlayerState
 import com.example.model.Song
 import com.example.model.UserProfile
+import com.example.ui.components.InAppBroadcastBanner
 import com.example.ui.components.InAppUpdateBanner
 import com.example.ui.components.SongArtwork
 import com.example.ui.components.SongItemRow
@@ -94,13 +97,19 @@ fun HomeScreen(
     onOpenStats: () -> Unit = {},
     unreadNotificationCount: Int = 0,
     updateBannerRelease: AppReleaseInfo? = null,
+    bannerBroadcast: BroadcastNotification? = null,
     onOpenNotifications: () -> Unit = {},
     onOpenFriends: () -> Unit = {},
+    updateDownloading: Boolean = false,
+    updateDownloadProgress: Float = 0f,
+    hasDownloadedApk: Boolean = false,
+    updateDownloadError: String? = null,
     onUpdateNow: () -> Unit = {},
-    onOpenUpdateStore: () -> Unit = {},
     onDismissUpdateBanner: () -> Unit = {},
+    onDismissBroadcastBanner: (String) -> Unit = {},
     followedArtists: List<FollowedArtistEntity> = emptyList(),
     onToggleFollowArtist: (artistName: String, avatarUrl: String, genre: String) -> Unit = { _, _, _ -> },
+    onOpenArtistProfile: (artistName: String, avatarUrl: String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -128,18 +137,22 @@ fun HomeScreen(
     }
     val addedList = if (recentlyAddedSongs.isNotEmpty()) recentlyAddedSongs else allSongs.take(15)
 
+    val primaryTint = MaterialTheme.colorScheme.primary.copy(alpha = 0.06f)
     Box(
         modifier = modifier
             .fillMaxSize()
-            .background(
-                Brush.verticalGradient(
+            .drawWithCache {
+                val wash = Brush.verticalGradient(
                     colorStops = arrayOf(
-                        0.0f to MaterialTheme.colorScheme.primary.copy(alpha = 0.06f),
+                        0.0f to primaryTint,
                         0.20f to Color.Transparent,
                         1.0f to Color.Transparent
                     )
                 )
-            )
+                onDrawBehind {
+                    drawRect(brush = wash)
+                }
+            }
     ) {
         LazyColumn(
             modifier = Modifier
@@ -344,9 +357,26 @@ fun HomeScreen(
                 item(key = "home_update_banner") {
                     InAppUpdateBanner(
                         release = updateBannerRelease,
+                        isDownloading = updateDownloading,
+                        downloadProgress = updateDownloadProgress,
+                        hasDownloadedApk = hasDownloadedApk,
+                        downloadError = updateDownloadError,
                         onUpdateNow = onUpdateNow,
-                        onOpenStore = onOpenUpdateStore,
                         onDismiss = onDismissUpdateBanner,
+                        modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
+                    )
+                }
+            }
+
+            if (bannerBroadcast != null) {
+                item(key = "home_broadcast_banner_${bannerBroadcast.id}") {
+                    InAppBroadcastBanner(
+                        broadcast = bannerBroadcast,
+                        onViewInbox = {
+                            onDismissBroadcastBanner(bannerBroadcast.id)
+                            onOpenNotifications()
+                        },
+                        onDismiss = { onDismissBroadcastBanner(bannerBroadcast.id) },
                         modifier = Modifier.padding(horizontal = 16.dp, vertical = 6.dp)
                     )
                 }
@@ -464,7 +494,11 @@ fun HomeScreen(
                         contentPadding = PaddingValues(horizontal = 16.dp),
                         horizontalArrangement = Arrangement.spacedBy(14.dp)
                     ) {
-                        items(recentList, key = { "recent_${it.id}" }) { song ->
+                        items(
+                            items = recentList,
+                            key = { "recent_${it.id}" },
+                            contentType = { "recent_card" }
+                        ) { song ->
                             val isCurrent = playerState.currentSong?.id == song.id
                             val displayTitle = remember(song.title) {
                                 song.title.trim().ifBlank { "Tunify" }
@@ -587,7 +621,11 @@ fun HomeScreen(
                     }
                 }
             } else {
-                items(addedList, key = { "added_${it.id}" }) { song ->
+                items(
+                    items = addedList,
+                    key = { "added_${it.id}" },
+                    contentType = { "added_song" }
+                ) { song ->
                     val artistFollowed = followedCanonicalIds.contains(ArtistNormalizer.canonicalArtistId(song.artist))
                     SongItemRow(
                         song = song,
@@ -607,6 +645,9 @@ fun HomeScreen(
                                 ""
                             )
                         },
+                        onArtistClick = if (!ArtistNormalizer.isUnknownArtist(song.artist)) {
+                            { onOpenArtistProfile(song.artist, song.coverUri ?: song.artworkUrl ?: "") }
+                        } else null,
                         modifier = Modifier.padding(horizontal = 8.dp)
                     )
                 }

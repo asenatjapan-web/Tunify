@@ -29,8 +29,11 @@ service cloud.firestore {
     function isAdmin() {
       return isSignedIn() && (
         exists(/databases/$(database)/documents/admins/$(request.auth.uid)) ||
+        (exists(/databases/$(database)/documents/users/$(request.auth.uid)) &&
+          get(/databases/$(database)/documents/users/$(request.auth.uid)).data.get('role', 'user') == 'admin') ||
         (request.auth.token.email_verified == true &&
-          request.auth.token.email == 'asenatjapan@gmail.com')
+          request.auth.token.email is string &&
+          request.auth.token.email.lower() == 'malekgamingyhflow123456789@gmail.com')
       );
     }
 
@@ -41,10 +44,40 @@ service cloud.firestore {
         data.handle.matches('^[a-z0-9_.]+$') &&
         data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 24 &&
         (!('avatarUrl' in data) || (data.avatarUrl is string && data.avatarUrl.size() <= 600)) &&
+        (!('emailMasked' in data) || (data.emailMasked is string && data.emailMasked.size() <= 120)) &&
         data.shareListeningStatus is bool &&
         (!('nowPlayingTitle' in data) || (data.nowPlayingTitle is string && data.nowPlayingTitle.size() <= 200)) &&
         (!('nowPlayingArtist' in data) || (data.nowPlayingArtist is string && data.nowPlayingArtist.size() <= 160)) &&
         data.playingNow is bool &&
+        (!('friendsCount' in data) || (data.friendsCount is int && data.friendsCount >= 0)) &&
+        (!('followingArtistsCount' in data) || (data.followingArtistsCount is int && data.followingArtistsCount >= 0)) &&
+        (!('totalListeningSeconds' in data) || (data.totalListeningSeconds is int && data.totalListeningSeconds >= 0)) &&
+        (!('totalPlays' in data) || (data.totalPlays is int && data.totalPlays >= 0)) &&
+        (!('topTrackTitle' in data) || (data.topTrackTitle is string && data.topTrackTitle.size() <= 200)) &&
+        (!('topTrackArtist' in data) || (data.topTrackArtist is string && data.topTrackArtist.size() <= 160)) &&
+        (!('topTrackCoverUrl' in data) || (data.topTrackCoverUrl is string && data.topTrackCoverUrl.size() <= 600)) &&
+        (!('topArtistName' in data) || (data.topArtistName is string && data.topArtistName.size() <= 120)) &&
+        (!('topArtistNameAr' in data) || (data.topArtistNameAr is string && data.topArtistNameAr.size() <= 120)) &&
+        (!('topArtistAvatarUrl' in data) || (data.topArtistAvatarUrl is string && data.topArtistAvatarUrl.size() <= 600)) &&
+        (!('followedArtistsPreview' in data) || (data.followedArtistsPreview is list && data.followedArtistsPreview.size() <= 15)) &&
+        (!('lastActive' in data) || (data.lastActive is timestamp && data.lastActive <= request.time)) &&
+        data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidSharedPlaylist(data) {
+      return data.name is string && data.name.size() >= 1 && data.name.size() <= 120 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 300)) &&
+        data.ownerUid is string && data.ownerUid.size() >= 1 && data.ownerUid.size() <= 128 &&
+        data.ownerName is string && data.ownerName.size() >= 1 && data.ownerName.size() <= 80 &&
+        data.inviteCode is string && data.inviteCode.size() >= 6 && data.inviteCode.size() <= 24 &&
+        (!('coverUri' in data) || (data.coverUri is string && data.coverUri.size() <= 600)) &&
+        (!('isPublic' in data) || (data.isPublic is bool)) &&
+        data.memberUids is list && data.memberUids.size() >= 1 && data.memberUids.size() <= 25 &&
+        (data.ownerUid in data.memberUids) &&
+        data.collaborators is map && data.collaborators.size() <= 25 &&
+        data.tracks is list && data.tracks.size() <= 200 &&
+        data.updatedAtMs is int &&
+        data.createdAt is timestamp && data.createdAt <= request.time &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
@@ -81,14 +114,29 @@ service cloud.firestore {
         (!('apkDownloadUrl' in data) || (data.apkDownloadUrl is string && data.apkDownloadUrl.size() <= 600)) &&
         (!('storeUrl' in data) || (data.storeUrl is string && data.storeUrl.size() <= 600)) &&
         (!('githubRepo' in data) || (data.githubRepo is string && data.githubRepo.size() <= 160)) &&
+        (!('isActive' in data) || data.isActive is bool) &&
         data.forceUpdate is bool &&
         data.updatedByUid is string && data.updatedByUid.size() >= 1 && data.updatedByUid.size() <= 128 &&
         data.updatedAt is timestamp && data.updatedAt <= request.time;
     }
 
+    function hasNonEmptyBroadcastBody(data) {
+      return ('message' in data && data.message is string && data.message.size() >= 1 && data.message.size() <= 1200) ||
+        ('body' in data && data.body is string && data.body.size() >= 1 && data.body.size() <= 1200) ||
+        ('text' in data && data.text is string && data.text.size() >= 1 && data.text.size() <= 1200) ||
+        ('content' in data && data.content is string && data.content.size() >= 1 && data.content.size() <= 1200) ||
+        ('description' in data && data.description is string && data.description.size() >= 1 && data.description.size() <= 1200);
+    }
+
     function isValidBroadcast(data) {
       return data.title is string && data.title.size() >= 1 && data.title.size() <= 140 &&
-        data.body is string && data.body.size() >= 1 && data.body.size() <= 1200 &&
+        hasNonEmptyBroadcastBody(data) &&
+        (!('message' in data) || (data.message is string && data.message.size() <= 1200)) &&
+        (!('body' in data) || (data.body is string && data.body.size() <= 1200)) &&
+        (!('text' in data) || (data.text is string && data.text.size() <= 1200)) &&
+        (!('content' in data) || (data.content is string && data.content.size() <= 1200)) &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 1200)) &&
+        (!('active' in data) || (data.active is bool)) &&
         data.priority in ['normal', 'important', 'update'] &&
         (!('actionUrl' in data) || (data.actionUrl is string && data.actionUrl.size() <= 600)) &&
         (!('versionTag' in data) || (data.versionTag is string && data.versionTag.size() <= 40)) &&
@@ -97,9 +145,16 @@ service cloud.firestore {
         data.createdAt is timestamp && data.createdAt <= request.time;
     }
 
-    // Owner-only private user account & personal library/playlists/artists/stats
+    // Owner-only private user account & personal library/playlists/artists/stats (role write-protected)
     match /users/{userId} {
-      allow read, write: if isOwner(userId);
+      allow read: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+        (!('role' in incoming()) || incoming().role == 'user');
+      allow update: if isOwner(userId) &&
+        (!('role' in incoming()) ||
+          incoming().role == 'user' ||
+          ('role' in existing() && incoming().role == existing().role));
+      allow delete: if isOwner(userId);
 
       match /favorites/{songId} {
         allow read, write: if isOwner(userId);
@@ -122,18 +177,22 @@ service cloud.firestore {
       }
     }
 
-    // Public searchable directory (no PII) for friend discovery & live listening status
+    // Public searchable directory (no raw PII) for community discovery, live listening status, and public profile stats
     match /user_directory/{userId} {
       allow get: if isSignedIn() && isValidId(userId);
-      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 25;
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 50;
 
       allow create: if isOwner(userId) &&
         isValidId(userId) &&
         isValidUserDirectory(incoming(), userId) &&
         incoming().keys().hasAll(['uid', 'displayName', 'handle', 'inviteCode', 'shareListeningStatus', 'playingNow', 'updatedAt']) &&
         incoming().keys().hasOnly([
-          'uid', 'displayName', 'handle', 'inviteCode', 'avatarUrl',
-          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow', 'updatedAt'
+          'uid', 'displayName', 'handle', 'inviteCode', 'avatarUrl', 'emailMasked',
+          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow',
+          'friendsCount', 'followingArtistsCount', 'totalListeningSeconds', 'totalPlays',
+          'topTrackTitle', 'topTrackArtist', 'topTrackCoverUrl',
+          'topArtistName', 'topArtistNameAr', 'topArtistAvatarUrl',
+          'followedArtistsPreview', 'lastActive', 'updatedAt'
         ]);
 
       allow update: if isOwner(userId) &&
@@ -141,11 +200,63 @@ service cloud.firestore {
         isValidUserDirectory(incoming(), userId) &&
         incoming().uid == existing().uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'displayName', 'handle', 'inviteCode', 'avatarUrl',
-          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow', 'updatedAt'
+          'displayName', 'handle', 'inviteCode', 'avatarUrl', 'emailMasked',
+          'shareListeningStatus', 'nowPlayingTitle', 'nowPlayingArtist', 'playingNow',
+          'friendsCount', 'followingArtistsCount', 'totalListeningSeconds', 'totalPlays',
+          'topTrackTitle', 'topTrackArtist', 'topTrackCoverUrl',
+          'topArtistName', 'topArtistNameAr', 'topArtistAvatarUrl',
+          'followedArtistsPreview', 'lastActive', 'updatedAt'
         ]);
 
       allow delete: if isOwner(userId) && isValidId(userId);
+    }
+
+    // Collaborative shared playlists co-edited in real time by owner & invited friends
+    match /shared_playlists/{playlistId} {
+      allow get: if isSignedIn() && isValidId(playlistId) &&
+        ((request.auth.uid in existing().memberUids) || existing().get('isPublic', true) == true);
+      allow list: if isSignedIn() && request.query.limit != null && request.query.limit <= 30;
+
+      allow create: if isSignedIn() &&
+        isValidId(playlistId) &&
+        isValidSharedPlaylist(incoming()) &&
+        incoming().ownerUid == request.auth.uid &&
+        (request.auth.uid in incoming().memberUids) &&
+        incoming().keys().hasAll([
+          'name', 'ownerUid', 'ownerName', 'inviteCode',
+          'memberUids', 'collaborators', 'tracks', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]) &&
+        incoming().keys().hasOnly([
+          'name', 'description', 'ownerUid', 'ownerName', 'inviteCode', 'coverUri', 'isPublic',
+          'memberUids', 'collaborators', 'tracks', 'updatedAtMs', 'createdAt', 'updatedAt'
+        ]);
+
+      allow update: if isSignedIn() &&
+        isValidId(playlistId) &&
+        isValidSharedPlaylist(incoming()) &&
+        incoming().ownerUid == existing().ownerUid &&
+        incoming().inviteCode == existing().inviteCode &&
+        incoming().createdAt == existing().createdAt &&
+        (
+          (
+            (request.auth.uid in existing().memberUids) &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'name', 'description', 'coverUri', 'isPublic',
+              'memberUids', 'collaborators', 'tracks', 'updatedAtMs', 'updatedAt'
+            ])
+          ) ||
+          (
+            !(request.auth.uid in existing().memberUids) &&
+            (request.auth.uid in incoming().memberUids) &&
+            incoming().memberUids.hasAll(existing().memberUids) &&
+            incoming().memberUids.size() == existing().memberUids.size() + 1 &&
+            incoming().diff(existing()).affectedKeys().hasOnly([
+              'memberUids', 'collaborators', 'updatedAtMs', 'updatedAt'
+            ])
+          )
+        );
+
+      allow delete: if isSignedIn() && isValidId(playlistId) && existing().ownerUid == request.auth.uid;
     }
 
     // Directed friend requests (ID = fromUid_toUid)
@@ -188,7 +299,7 @@ service cloud.firestore {
         (existing().fromUid == request.auth.uid || existing().toUid == request.auth.uid);
     }
 
-    // Mutual friendships (ID = sorted uidA_uidB)
+    // Mutual friendships (ID = sorted uidA_uidB) — supports both one-tap direct add and friend request acceptance
     match /friendships/{friendshipId} {
       allow get: if isSignedIn() && isValidId(friendshipId) &&
         (request.auth.uid in existing().memberUids);
@@ -206,12 +317,8 @@ service cloud.firestore {
         ) &&
         incoming().keys().hasAll(['memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
         incoming().keys().hasOnly(['memberUids', 'createdByUid', 'createdAt', 'updatedAt']) &&
-        (
-          (existsAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[0] + '_' + incoming().memberUids[1])) &&
-           getAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[0] + '_' + incoming().memberUids[1])).data.status == 'accepted') ||
-          (existsAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[1] + '_' + incoming().memberUids[0])) &&
-           getAfter(/databases/$(database)/documents/friend_requests/$(incoming().memberUids[1] + '_' + incoming().memberUids[0])).data.status == 'accepted')
-        );
+        exists(/databases/$(database)/documents/user_directory/$(incoming().memberUids[0])) &&
+        exists(/databases/$(database)/documents/user_directory/$(incoming().memberUids[1]));
 
       allow update: if false;
 
@@ -231,7 +338,7 @@ service cloud.firestore {
         incoming().keys().hasAll(['latestVersion', 'latestVersionCode', 'forceUpdate', 'updatedByUid', 'updatedAt']) &&
         incoming().keys().hasOnly([
           'latestVersion', 'latestVersionCode', 'changelogAr', 'changelogEn',
-          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'forceUpdate', 'updatedByUid', 'updatedAt'
+          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'isActive', 'forceUpdate', 'updatedByUid', 'updatedAt'
         ]);
 
       allow update: if isAdmin() &&
@@ -240,10 +347,10 @@ service cloud.firestore {
         incoming().updatedByUid == request.auth.uid &&
         incoming().diff(existing()).affectedKeys().hasOnly([
           'latestVersion', 'latestVersionCode', 'changelogAr', 'changelogEn',
-          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'forceUpdate', 'updatedByUid', 'updatedAt'
+          'apkDownloadUrl', 'storeUrl', 'githubRepo', 'isActive', 'forceUpdate', 'updatedByUid', 'updatedAt'
         ]);
 
-      allow delete: if false;
+      allow delete: if isAdmin() && docId == 'release';
     }
 
     // Global admin broadcasts
@@ -255,10 +362,10 @@ service cloud.firestore {
         isValidId(broadcastId) &&
         isValidBroadcast(incoming()) &&
         incoming().authorUid == request.auth.uid &&
-        incoming().keys().hasAll(['title', 'body', 'priority', 'authorUid', 'authorName', 'createdAt']) &&
+        incoming().keys().hasAll(['title', 'priority', 'authorUid', 'authorName', 'createdAt']) &&
         incoming().keys().hasOnly([
-          'title', 'body', 'priority', 'actionUrl', 'versionTag',
-          'authorUid', 'authorName', 'createdAt'
+          'title', 'message', 'body', 'text', 'content', 'description', 'active',
+          'priority', 'actionUrl', 'versionTag', 'authorUid', 'authorName', 'createdAt'
         ]);
 
       allow update: if isAdmin() &&
@@ -267,7 +374,8 @@ service cloud.firestore {
         incoming().authorUid == existing().authorUid &&
         incoming().createdAt == existing().createdAt &&
         incoming().diff(existing()).affectedKeys().hasOnly([
-          'title', 'body', 'priority', 'actionUrl', 'versionTag'
+          'title', 'message', 'body', 'text', 'content', 'description', 'active',
+          'priority', 'actionUrl', 'versionTag'
         ]);
 
       allow delete: if isAdmin() && isValidId(broadcastId);

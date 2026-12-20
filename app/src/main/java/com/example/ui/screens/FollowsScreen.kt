@@ -167,6 +167,7 @@ fun FollowsScreen(
     friendsState: FriendsState = FriendsState(),
     onFriendSearchQueryChange: (String) -> Unit = {},
     onSearchFriends: () -> Unit = {},
+    onAddFriendDirectly: (PublicUserProfile) -> Unit = {},
     onSendFriendRequest: (PublicUserProfile) -> Unit = {},
     onAcceptFriendRequest: (FriendRequestModel) -> Unit = {},
     onDeclineOrCancelFriendRequest: (String) -> Unit = {},
@@ -174,6 +175,8 @@ fun FollowsScreen(
     onToggleShareListeningStatus: (Boolean) -> Unit = {},
     onUpdateFriendHandle: (String) -> Unit = {},
     onClearFriendFeedback: () -> Unit = {},
+    onOpenUserProfile: (String) -> Unit = {},
+    onOpenArtistProfile: ((artistName: String, avatarUrl: String) -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -407,13 +410,15 @@ fun FollowsScreen(
                 friendsState = friendsState,
                 onSearchQueryChange = onFriendSearchQueryChange,
                 onSearchFriends = onSearchFriends,
+                onAddFriendDirectly = onAddFriendDirectly,
                 onSendFriendRequest = onSendFriendRequest,
                 onAcceptRequest = onAcceptFriendRequest,
                 onDeclineOrCancelRequest = onDeclineOrCancelFriendRequest,
                 onRemoveFriend = onRemoveFriend,
                 onToggleShareListeningStatus = onToggleShareListeningStatus,
                 onUpdateHandle = onUpdateFriendHandle,
-                onClearFeedback = onClearFriendFeedback
+                onClearFeedback = onClearFriendFeedback,
+                onOpenUserProfile = onOpenUserProfile
             )
         } else if (selectedTab == 0) {
             // Followed Artists List
@@ -492,12 +497,16 @@ fun FollowsScreen(
                                 onToggleFollowArtist(artistEntity.artistName, resolvedAvatar, artistEntity.genre)
                             },
                             onClick = { resolvedAvatar ->
-                                activeArtistDetail = ArtistInfo(
-                                    name = artistEntity.artistName,
-                                    genre = artistEntity.genre.ifBlank { strings.followsFavoriteArtist },
-                                    avatarUrl = resolvedAvatar,
-                                    followersText = strings.followsFollowingYou
-                                )
+                                if (onOpenArtistProfile != null) {
+                                    onOpenArtistProfile(artistEntity.artistName, resolvedAvatar)
+                                } else {
+                                    activeArtistDetail = ArtistInfo(
+                                        name = artistEntity.artistName,
+                                        genre = artistEntity.genre.ifBlank { strings.followsFavoriteArtist },
+                                        avatarUrl = resolvedAvatar,
+                                        followersText = strings.followsFollowingYou
+                                    )
+                                }
                             },
                             onPhotoResolved = { resolvedUrl ->
                                 onUpdateArtistPhoto(artistEntity.artistName, resolvedUrl)
@@ -534,12 +543,16 @@ fun FollowsScreen(
                                 onToggleFollowArtist(customName, resolvedAvatar, strings.followsFavoriteArtist)
                             },
                             onClick = { resolvedAvatar ->
-                                activeArtistDetail = ArtistInfo(
-                                    name = customName,
-                                    genre = strings.followsFavoriteArtist,
-                                    avatarUrl = resolvedAvatar,
-                                    followersText = strings.followsSearchOnlineArtist
-                                )
+                                if (onOpenArtistProfile != null) {
+                                    onOpenArtistProfile(customName, resolvedAvatar)
+                                } else {
+                                    activeArtistDetail = ArtistInfo(
+                                        name = customName,
+                                        genre = strings.followsFavoriteArtist,
+                                        avatarUrl = resolvedAvatar,
+                                        followersText = strings.followsSearchOnlineArtist
+                                    )
+                                }
                             },
                             onPhotoResolved = { resolvedUrl ->
                                 onUpdateArtistPhoto(customName, resolvedUrl)
@@ -574,7 +587,11 @@ fun FollowsScreen(
                             onToggleFollowArtist(artistInfo.name, resolvedAvatar, artistInfo.genre)
                         },
                         onClick = { resolvedAvatar ->
-                            activeArtistDetail = artistInfo.copy(avatarUrl = resolvedAvatar)
+                            if (onOpenArtistProfile != null) {
+                                onOpenArtistProfile(artistInfo.name, resolvedAvatar)
+                            } else {
+                                activeArtistDetail = artistInfo.copy(avatarUrl = resolvedAvatar)
+                            }
                         },
                         onPhotoResolved = { resolvedUrl ->
                             onUpdateArtistPhoto(artistInfo.name, resolvedUrl)

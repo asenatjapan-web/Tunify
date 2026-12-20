@@ -5,6 +5,7 @@ import android.media.MediaPlayer
 import android.media.PlaybackParams
 import android.media.audiofx.EnvironmentalReverb
 import android.media.audiofx.Equalizer
+import android.media.audiofx.LoudnessEnhancer
 import android.media.audiofx.PresetReverb
 import android.os.Build
 import android.util.Log
@@ -107,6 +108,7 @@ class AudioFxController {
     private var envReverb: EnvironmentalReverb? = null
     private var presetReverb: PresetReverb? = null
     private var equalizer: Equalizer? = null
+    private var loudnessEnhancer: LoudnessEnhancer? = null
     private var attachedEqSessionId: Int = -1
     private var auxAttachedToPlayerHash: Int = -1
     @Volatile
@@ -118,7 +120,8 @@ class AudioFxController {
     fun applyToExoPlayer(
         player: ExoPlayer,
         mode: com.example.model.AudioFxMode,
-        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY
+        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY,
+        bassClarityBoost: Boolean = false
     ) {
         val mapped = mapModelMode(mode)
         val clampedIntensity = clampReverbIntensity(reverbIntensity)
@@ -135,7 +138,7 @@ class AudioFxController {
             Log.w(TAG, "ExoPlayer PlaybackParameters fallback for $mapped: ${e.message}")
         }
 
-        // 2. Session-based EQ (Nightcore) & Session-0 Aux Reverb (Slowed + Reverb)
+        // 2. Session-based EQ + Clean Loudness Gain Staging & Session-0 Aux Reverb
         val sessionId = runCatching { player.audioSessionId }.getOrDefault(C.AUDIO_SESSION_ID_UNSET)
         if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0 && attachedEqSessionId != sessionId) {
             releaseEqualizerOnly()
@@ -145,10 +148,18 @@ class AudioFxController {
         when (mapped) {
             AudioFxMode.NORMAL -> {
                 disableReverb(player)
-                disableEqualizer()
+                if (bassClarityBoost && sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                    enableBassClarityCurve(sessionId, extraHighShelf = false)
+                } else {
+                    disableEqualizer()
+                }
             }
             AudioFxMode.SLOWED_REVERB -> {
-                disableEqualizer()
+                if (bassClarityBoost && sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+                    enableBassClarityCurve(sessionId, extraHighShelf = false)
+                } else {
+                    disableEqualizer()
+                }
                 if (auxReverbSupported && clampedIntensity > 0.01f) {
                     enableLushAuxReverb(player, clampedIntensity)
                 } else {
@@ -158,9 +169,17 @@ class AudioFxController {
             AudioFxMode.NIGHTCORE -> {
                 disableReverb(player)
                 if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
-                    enableNightcoreHighShelf(sessionId)
+                    if (bassClarityBoost) {
+                        enableBassClarityCurve(sessionId, extraHighShelf = true)
+                    } else {
+                        enableNightcoreHighShelf(sessionId)
+                    }
                 }
             }
+        }
+
+        if (sessionId != C.AUDIO_SESSION_ID_UNSET && sessionId > 0) {
+            applyLoudnessGainStaging(sessionId, bassClarityBoost)
         }
     }
 
@@ -265,15 +284,17 @@ class AudioFxController {
     fun applyToMediaPlayer(
         mp: MediaPlayer,
         mode: com.example.model.AudioFxMode,
-        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY
+        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY,
+        bassClarityBoost: Boolean = false
     ) {
-        applyToMediaPlayer(mp, mapModelMode(mode), reverbIntensity)
+        applyToMediaPlayer(mp, mapModelMode(mode), reverbIntensity, bassClarityBoost)
     }
 
     fun applyToMediaPlayer(
         mp: MediaPlayer,
         mode: AudioFxMode,
-        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY
+        reverbIntensity: Float = DEFAULT_REVERB_INTENSITY,
+        bassClarityBoost: Boolean = false
     ) {
         val clampedIntensity = clampReverbIntensity(reverbIntensity)
         applyPlaybackParamsSafely(mp, mode)
@@ -293,10 +314,10 @@ class AudioFxController {
         when (mode) {
             AudioFxMode.NORMAL -> {
                 disableReverb(mp)
-                disableEqualizer()
+                if (bassClarityBoost) enableBassClarityCurve(sessionId, extraHighShelf = false) else disableEqualizer()
             }
             AudioFxMode.SLOWED_REVERB -> {
-                disableEqualizer()
+                if (bassClarityBoost) enableBassClarityCurve(sessionId, extraHighShelf = false) else disableEqualizer()
                 if (auxReverbSupported && clampedIntensity > 0.01f) {
                     enableLushAuxReverb(mp, clampedIntensity)
                 } else {
@@ -305,9 +326,10 @@ class AudioFxController {
             }
             AudioFxMode.NIGHTCORE -> {
                 disableReverb(mp)
-                enableNightcoreHighShelf(sessionId)
+                if (bassClarityBoost) enableBassClarityCurve(sessionId, extraHighShelf = true) else enableNightcoreHighShelf(sessionId)
             }
         }
+        applyLoudnessGainStaging(sessionId, bassClarityBoost)
     }
 
     fun reapplyParamsAfterSeek(mp: MediaPlayer, mode: com.example.model.AudioFxMode) {
@@ -501,6 +523,45 @@ class AudioFxController {
         }
     }
 
+    private fun enableBassClarityCurve(sessionId: Int, extraHighShelf: Boolean) {
+        try {
+            val eq = equalizer ?: Equalizer(0, sessionId).also { equalizer = it }
+            val numBands = eq.numberOfBands.toInt()
+            val levelRange = eq.bandLevelRange
+            val minLevel = levelRange.getOrElse(0) { -1500 }.toInt()
+            val maxLevel = levelRange.getOrElse(1) { 1500 }.toInt()
+            for (band in 0 until numBands) {
+                val centerHz = eq.getCenterFreq(band.toShort()) / 1000
+                val targetMb = when {
+                    centerHz <= 120 -> 320 // Punchy sub/low bass without mud
+                    centerHz <= 350 -> 160 // Warmth
+                    centerHz <= 1500 -> 40 // Clean vocal presence
+                    centerHz <= 5000 -> 220 // Crisp vocal/snare clarity
+                    else -> if (extraHighShelf) 360 else 280 // Air & sparkle
+                }
+                eq.setBandLevel(band.toShort(), targetMb.coerceIn(minLevel, maxLevel).toShort())
+            }
+            eq.enabled = true
+        } catch (e: Exception) {
+            Log.w(TAG, "Bass/Clarity Equalizer unavailable on this device: ${e.message}")
+            releaseEqualizerOnly()
+        }
+    }
+
+    private fun applyLoudnessGainStaging(sessionId: Int, boostEnabled: Boolean) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.KITKAT) return
+        try {
+            val enhancer = loudnessEnhancer ?: LoudnessEnhancer(sessionId).also { loudnessEnhancer = it }
+            // Clean distortion-free +2.4 dB gain staging when Bass/Clarity enhancer is enabled; 0 dB neutral otherwise
+            enhancer.setTargetGain(if (boostEnabled) 240 else 0)
+            enhancer.enabled = boostEnabled
+        } catch (e: Exception) {
+            Log.d(TAG, "LoudnessEnhancer unavailable on this device: ${e.message}")
+            try { loudnessEnhancer?.release() } catch (_: Exception) {}
+            loudnessEnhancer = null
+        }
+    }
+
     private fun disableEqualizer() {
         try {
             equalizer?.let { eq ->
@@ -523,7 +584,9 @@ class AudioFxController {
 
     private fun releaseEqualizerOnly() {
         try { equalizer?.enabled = false; equalizer?.release() } catch (_: Exception) {}
+        try { loudnessEnhancer?.enabled = false; loudnessEnhancer?.release() } catch (_: Exception) {}
         equalizer = null
+        loudnessEnhancer = null
         attachedEqSessionId = -1
     }
 

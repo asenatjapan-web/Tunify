@@ -71,6 +71,7 @@ fun SongItemRow(
     onShareLyricCard: (() -> Unit)? = null,
     isArtistFollowed: Boolean = false,
     onToggleFollowArtist: (() -> Unit)? = null,
+    onArtistClick: (() -> Unit)? = null,
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -86,10 +87,11 @@ fun SongItemRow(
         else song.artist.trim()
     }
 
-    val containerBg by animateColorAsState(
-        targetValue = if (isCurrentSong) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f) else Color.Transparent,
-        label = "songRowBg"
-    )
+    val containerBg = if (isCurrentSong) {
+        MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.35f)
+    } else {
+        Color.Transparent
+    }
 
     Row(
         modifier = modifier
@@ -135,12 +137,22 @@ fun SongItemRow(
 
             Spacer(modifier = Modifier.height(2.dp))
 
+            val canOpenArtist = onArtistClick != null && !ArtistNormalizer.isUnknownArtist(song.artist)
             Text(
                 text = displayArtist,
                 style = MaterialTheme.typography.bodySmall.copy(fontSize = 13.sp),
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = if (canOpenArtist) {
+                    Modifier
+                        .clip(RoundedCornerShape(6.dp))
+                        .clickable { onArtistClick?.invoke() }
+                        .padding(vertical = 2.dp)
+                        .testTag("song_artist_click_${song.id}")
+                } else {
+                    Modifier
+                }
             )
         }
 

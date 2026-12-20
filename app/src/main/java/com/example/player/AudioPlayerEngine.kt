@@ -48,6 +48,7 @@ class AudioPlayerEngine(
 
     private var fxMode: AudioFxMode = AudioFxMode.NORMAL
     private var reverbIntensity: Float = 0.30f
+    private var bassClarityBoost: Boolean = false
     private val fxController = AudioFxController()
 
     private var currentSong: Song? = null
@@ -78,13 +79,20 @@ class AudioPlayerEngine(
         }
     }
 
-    fun setAudioFx(mode: AudioFxMode, reverb: Float = reverbIntensity) {
+    fun setAudioFx(
+        mode: AudioFxMode,
+        reverb: Float = reverbIntensity,
+        bassClarity: Boolean = bassClarityBoost
+    ) {
         runOnMain {
             fxMode = mode
             reverbIntensity = reverb.coerceIn(0f, 1f)
+            bassClarityBoost = bassClarity
             val player = exoPlayer ?: return@runOnMain
             if (isPrepared) {
-                runCatching { fxController.applyToExoPlayer(player, fxMode, reverbIntensity) }
+                runCatching {
+                    fxController.applyToExoPlayer(player, fxMode, reverbIntensity, bassClarityBoost)
+                }
             }
         }
     }
@@ -92,6 +100,9 @@ class AudioPlayerEngine(
     @OptIn(UnstableApi::class)
     fun play(song: Song, startPositionMs: Long = 0L) {
         runOnMain {
+            runCatching {
+                com.example.util.AudioRoutingManager.getInstance(context).enforceMediaAudioRoutingMode()
+            }
             stopInternal(keepAuxSupport = true)
             currentSong = song
             resolvedDurationMs = song.durationMs.coerceAtLeast(0L)
@@ -138,7 +149,9 @@ class AudioPlayerEngine(
                                             seekHoldUntilMs = 0L
                                         }
                                     }
-                                    runCatching { fxController.applyToExoPlayer(this@apply, fxMode, reverbIntensity) }
+                                    runCatching {
+                                        fxController.applyToExoPlayer(this@apply, fxMode, reverbIntensity, bassClarityBoost)
+                                    }
                                     val pos = if (pendingSeekTargetMs >= 0L && SystemClock.elapsedRealtime() < seekHoldUntilMs) {
                                         pendingSeekTargetMs
                                     } else {
@@ -176,7 +189,9 @@ class AudioPlayerEngine(
 
                         override fun onAudioSessionIdChanged(audioSessionId: Int) {
                             if (thisToken != playToken) return
-                            runCatching { fxController.applyToExoPlayer(this@apply, fxMode, reverbIntensity) }
+                            runCatching {
+                                fxController.applyToExoPlayer(this@apply, fxMode, reverbIntensity, bassClarityBoost)
+                            }
                         }
 
                         override fun onPlayerError(error: PlaybackException) {
@@ -261,8 +276,13 @@ class AudioPlayerEngine(
             try {
                 val player = exoPlayer ?: return@runOnMain
                 if (isPrepared) {
+                    runCatching {
+                        com.example.util.AudioRoutingManager.getInstance(context).enforceMediaAudioRoutingMode()
+                    }
                     player.play()
-                    runCatching { fxController.applyToExoPlayer(player, fxMode, reverbIntensity) }
+                    runCatching {
+                        fxController.applyToExoPlayer(player, fxMode, reverbIntensity, bassClarityBoost)
+                    }
                     startProgressPolling()
                     val pos = player.currentPosition.coerceAtLeast(0L)
                     val dur = resolveEffectiveDuration(player, "", resolvedDurationMs)

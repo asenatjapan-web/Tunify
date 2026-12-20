@@ -14,11 +14,14 @@ import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.CheckCircle
+import androidx.compose.material.icons.filled.Equalizer
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.NightlightRound
 import androidx.compose.material.icons.filled.Tune
@@ -30,6 +33,8 @@ import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Switch
+import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
@@ -49,7 +54,7 @@ import kotlin.math.roundToInt
 
 /**
  * Spotify-style Bottom Sheet Drawer for One-Click Audio FX (Normal, Slowed + Reverb, Nightcore),
- * Reverb Intensity slider, and Dual-Deck Crossfade (0s–8s) control.
+ * Bass & Clarity Enhancer, Reverb Intensity slider, and Dual-Deck Crossfade (0s–8s) control.
  */
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
@@ -62,7 +67,9 @@ fun AudioFxBottomSheet(
     onSelectFxMode: (AudioFxMode) -> Unit,
     onReverbIntensityChange: (Float) -> Unit,
     onCrossfadeChange: (Int) -> Unit,
-    onDismiss: () -> Unit
+    onDismiss: () -> Unit,
+    bassClarityBoost: Boolean = false,
+    onToggleBassClarity: (Boolean) -> Unit = {}
 ) {
     val copy = rememberUpgradeCopy(language)
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -77,10 +84,11 @@ fun AudioFxBottomSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
+                .verticalScroll(rememberScrollState())
                 .navigationBarsPadding()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 24.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             // Drawer Header
             Row(
@@ -142,6 +150,70 @@ fun AudioFxBottomSheet(
                 testTagName = "fx_mode_nightcore_card",
                 onClick = { onSelectFxMode(AudioFxMode.NIGHTCORE) }
             )
+
+            // Bass & Clarity Enhancer Card
+            Surface(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .clickable { onToggleBassClarity(!bassClarityBoost) }
+                    .testTag("fx_bass_clarity_toggle"),
+                shape = RoundedCornerShape(18.dp),
+                color = if (bassClarityBoost) Color(0xFF1DB954).copy(alpha = 0.16f) else Color.White.copy(alpha = 0.05f),
+                border = BorderStroke(
+                    width = if (bassClarityBoost) 1.5.dp else 1.dp,
+                    color = if (bassClarityBoost) Color(0xFF1DB954).copy(alpha = 0.72f) else Color.White.copy(alpha = 0.08f)
+                )
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(40.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(
+                                if (bassClarityBoost) Color(0xFF1DB954).copy(alpha = 0.24f)
+                                else Color.White.copy(alpha = 0.08f)
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Icon(
+                            imageVector = Icons.Default.Equalizer,
+                            contentDescription = null,
+                            tint = if (bassClarityBoost) Color(0xFF1DB954) else Color.White.copy(alpha = 0.78f),
+                            modifier = Modifier.size(21.dp)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Column(modifier = Modifier.weight(1f)) {
+                        Text(
+                            text = copy.fxBassClarityTitle,
+                            style = MaterialTheme.typography.titleSmall,
+                            fontWeight = FontWeight.Bold,
+                            color = Color.White
+                        )
+                        Spacer(modifier = Modifier.height(2.dp))
+                        Text(
+                            text = copy.fxBassClarityDesc,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = Color.White.copy(alpha = 0.65f)
+                        )
+                    }
+                    Spacer(modifier = Modifier.width(8.dp))
+                    Switch(
+                        checked = bassClarityBoost,
+                        onCheckedChange = onToggleBassClarity,
+                        colors = SwitchDefaults.colors(
+                            checkedThumbColor = Color.White,
+                            checkedTrackColor = Color(0xFF1DB954)
+                        )
+                    )
+                }
+            }
 
             HorizontalDivider(color = Color.White.copy(alpha = 0.08f))
 

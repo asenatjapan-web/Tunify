@@ -32,44 +32,19 @@ fun configureAppCheck(context: Context, intent: Intent?) {
                 "$DEBUG_STORE_PREFIX$persistenceKey",
                 Context.MODE_PRIVATE
             )
-            val metaPrefs = context.getSharedPreferences("tunify_appcheck_meta", Context.MODE_PRIVATE)
-
             if (!debugToken.isNullOrEmpty()) {
                 // CRITICAL: Use synchronous commit() so the secret is stored before provider init.
                 prefs.edit()
                     .putString(DEBUG_SECRET_KEY, debugToken)
                     .commit()
-                metaPrefs.edit()
-                    .putBoolean("harness_token_provided", true)
-                    .commit()
                 Log.d(APP_CHECK_TAG, "App Check debug secret configured successfully.")
-                FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                    DebugAppCheckProviderFactory.getInstance()
-                )
-                Log.d(APP_CHECK_TAG, "DebugAppCheckProviderFactory installed.")
             } else {
-                val harnessProvided = metaPrefs.getBoolean("harness_token_provided", false)
-                val existingSecret = prefs.getString(DEBUG_SECRET_KEY, null)
-                val siteKey = resolveRecaptchaSiteKey(context)
-                if (harnessProvided && !existingSecret.isNullOrBlank()) {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        DebugAppCheckProviderFactory.getInstance()
-                    )
-                    Log.d(APP_CHECK_TAG, "DebugAppCheckProviderFactory installed (existing harness secret).")
-                } else if (!siteKey.isNullOrBlank()) {
-                    // Sideloaded debug APK on a real physical phone without harness debug token:
-                    // use provisioned reCAPTCHA Enterprise provider so real devices pass attestation.
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        RecaptchaAppCheckProviderFactory.getInstance(siteKey)
-                    )
-                    Log.d(APP_CHECK_TAG, "RecaptchaAppCheckProviderFactory installed for physical device.")
-                } else {
-                    FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
-                        DebugAppCheckProviderFactory.getInstance()
-                    )
-                    Log.w(APP_CHECK_TAG, "No debug token or reCAPTCHA key; installed DebugAppCheckProviderFactory.")
-                }
+                Log.w(APP_CHECK_TAG, "No debug token in Intent extra; installing DebugAppCheckProviderFactory.")
             }
+            FirebaseAppCheck.getInstance().installAppCheckProviderFactory(
+                DebugAppCheckProviderFactory.getInstance()
+            )
+            Log.d(APP_CHECK_TAG, "DebugAppCheckProviderFactory installed.")
         } else {
             // 3. Release: Resolve recaptcha_site_key safely without throwing Resources.NotFoundException
             val siteKey = resolveRecaptchaSiteKey(context)

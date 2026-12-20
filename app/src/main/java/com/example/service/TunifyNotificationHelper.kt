@@ -93,7 +93,11 @@ object TunifyNotificationHelper {
             .setSmallIcon(R.drawable.ic_launcher_foreground)
             .setContentTitle(title)
             .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setStyle(
+                NotificationCompat.BigTextStyle()
+                    .setBigContentTitle(title)
+                    .bigText(body)
+            )
             .setPriority(NotificationCompat.PRIORITY_HIGH)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
@@ -114,6 +118,9 @@ object TunifyNotificationHelper {
         if (!hasNotificationPermission(context)) return
         ensureChannels(context)
 
+        val cleanTitle = title.trim().ifBlank { "Tunify" }
+        val cleanBody = body.trim()
+
         val intent = Intent(context, MainActivity::class.java).apply {
             flags = Intent.FLAG_ACTIVITY_SINGLE_TOP or Intent.FLAG_ACTIVITY_CLEAR_TOP
             putExtra(EXTRA_OPEN_INBOX, true)
@@ -132,15 +139,24 @@ object TunifyNotificationHelper {
             NotificationCompat.PRIORITY_DEFAULT
         }
 
-        val notification = NotificationCompat.Builder(context, CHANNEL_BROADCASTS)
+        val builder = NotificationCompat.Builder(context, CHANNEL_BROADCASTS)
             .setSmallIcon(R.drawable.ic_launcher_foreground)
-            .setContentTitle(title.ifBlank { "Tunify" })
-            .setContentText(body)
-            .setStyle(NotificationCompat.BigTextStyle().bigText(body))
+            .setContentTitle(cleanTitle)
             .setPriority(priority)
             .setAutoCancel(true)
             .setContentIntent(pendingIntent)
-            .build()
+
+        if (cleanBody.isNotBlank()) {
+            builder
+                .setContentText(cleanBody)
+                .setStyle(
+                    NotificationCompat.BigTextStyle()
+                        .setBigContentTitle(cleanTitle)
+                        .bigText(cleanBody)
+                )
+        }
+
+        val notification = builder.build()
 
         runCatching {
             NotificationManagerCompat.from(context).notify(requestCode, notification)

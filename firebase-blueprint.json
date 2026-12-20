@@ -79,10 +79,23 @@
         "handle": { "type": "string" },
         "inviteCode": { "type": "string" },
         "avatarUrl": { "type": "string" },
+        "emailMasked": { "type": "string" },
         "shareListeningStatus": { "type": "boolean" },
         "nowPlayingTitle": { "type": "string" },
         "nowPlayingArtist": { "type": "string" },
         "playingNow": { "type": "boolean" },
+        "friendsCount": { "type": "number" },
+        "followingArtistsCount": { "type": "number" },
+        "totalListeningSeconds": { "type": "number" },
+        "totalPlays": { "type": "number" },
+        "topTrackTitle": { "type": "string" },
+        "topTrackArtist": { "type": "string" },
+        "topTrackCoverUrl": { "type": "string" },
+        "topArtistName": { "type": "string" },
+        "topArtistNameAr": { "type": "string" },
+        "topArtistAvatarUrl": { "type": "string" },
+        "followedArtistsPreview": { "type": "array" },
+        "lastActive": { "type": "string", "format": "date-time" },
         "updatedAt": { "type": "string", "format": "date-time" }
       },
       "required": ["uid", "displayName", "handle", "inviteCode", "shareListeningStatus", "playingNow", "updatedAt"]
@@ -142,7 +155,12 @@
       "type": "object",
       "properties": {
         "title": { "type": "string" },
+        "message": { "type": "string" },
         "body": { "type": "string" },
+        "text": { "type": "string" },
+        "content": { "type": "string" },
+        "description": { "type": "string" },
+        "active": { "type": "boolean" },
         "priority": { "type": "string", "enum": ["normal", "important", "update"] },
         "actionUrl": { "type": "string" },
         "versionTag": { "type": "string" },
@@ -150,7 +168,7 @@
         "authorName": { "type": "string" },
         "createdAt": { "type": "string", "format": "date-time" }
       },
-      "required": ["title", "body", "priority", "authorUid", "authorName", "createdAt"]
+      "required": ["title", "priority", "authorUid", "authorName", "createdAt"]
     },
     "AdminMarker": {
       "title": "AdminMarker",
@@ -159,6 +177,27 @@
       "properties": {
         "enabled": { "type": "boolean" }
       }
+    },
+    "SharedPlaylist": {
+      "title": "SharedPlaylist",
+      "description": "Collaborative playlist co-edited in real time by friends",
+      "type": "object",
+      "properties": {
+        "name": { "type": "string" },
+        "description": { "type": "string" },
+        "ownerUid": { "type": "string" },
+        "ownerName": { "type": "string" },
+        "inviteCode": { "type": "string" },
+        "coverUri": { "type": "string" },
+        "isPublic": { "type": "boolean" },
+        "memberUids": { "type": "array" },
+        "collaborators": { "type": "object" },
+        "tracks": { "type": "array" },
+        "updatedAtMs": { "type": "number" },
+        "createdAt": { "type": "string", "format": "date-time" },
+        "updatedAt": { "type": "string", "format": "date-time" }
+      },
+      "required": ["name", "ownerUid", "ownerName", "inviteCode", "memberUids", "collaborators", "tracks", "updatedAtMs", "createdAt", "updatedAt"]
     }
   },
   "firestore": {
@@ -209,6 +248,10 @@
     "/admins/{adminId}": {
       "schema": { "$ref": "AdminMarker" },
       "description": "Trusted admin role allowlist documents"
+    },
+    "/shared_playlists/{playlistId}": {
+      "schema": { "$ref": "SharedPlaylist" },
+      "description": "Collaborative shared playlists synced in real time between friends"
     }
   }
 }

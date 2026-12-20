@@ -7,10 +7,13 @@ import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
+import okhttp3.Dns
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import org.json.JSONArray
 import org.json.JSONObject
+import java.net.Inet4Address
+import java.net.InetAddress
 import java.net.URLEncoder
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.TimeUnit
@@ -28,6 +31,7 @@ object SoundCloudStreamResolver {
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
 
     private val FALLBACK_CLIENT_IDS = listOf(
+        "ZQwbK1JR6Svs9xsJzQ0oDqiegz0A2U8d",
         "V7f0p2q7JD4voO1Esqg6bwwtNYcYAtLC",
         "iZIs9mchVcX5lhVRyQGGAYlNPVldzAoX",
         "a3e059563d7fd3372b49b37f00a00bcf",
@@ -41,7 +45,16 @@ object SoundCloudStreamResolver {
     @Volatile
     private var lastClientIdRefreshMs: Long = 0L
 
+    private val ipv4FirstDns = object : Dns {
+        override fun lookup(hostname: String): List<InetAddress> {
+            val all = Dns.SYSTEM.lookup(hostname)
+            val v4 = all.filterIsInstance<Inet4Address>()
+            return if (v4.isNotEmpty()) v4 + all.filter { it !is Inet4Address } else all
+        }
+    }
+
     private val client = OkHttpClient.Builder()
+        .dns(ipv4FirstDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(12, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -505,7 +518,7 @@ object SoundCloudStreamResolver {
                         expectedArtist = expectedArtist,
                         expectedDurationMs = expectedDurationMs
                     )
-                    if (score >= 30) {
+                    if (score >= 15) {
                         scoredCandidates.add(score to track)
                     }
                 }
@@ -549,7 +562,7 @@ object SoundCloudStreamResolver {
                     val idx = html.indexOf(hydrationMarker)
                     if (idx >= 0) {
                         val after = html.substring(idx + hydrationMarker.length)
-                        val endIdx = after.indexOf(";</script>")
+                        val endIdx = after.indexOf(";</script>").takeIf { it >= 0 } ?: after.indexOf("</script>")
                         if (endIdx > 0) {
                             val arr = JSONArray(after.substring(0, endIdx))
                             val scored = mutableListOf<Pair<Int, JSONObject>>()
@@ -574,7 +587,7 @@ object SoundCloudStreamResolver {
                                         expectedArtist = expectedArtist,
                                         expectedDurationMs = expectedDurationMs
                                     )
-                                    if (s >= 30) scored.add(s to track)
+                                    if (s >= 15) scored.add(s to track)
                                 }
                             }
                             for ((_, track) in scored.sortedByDescending { it.first }) {
@@ -686,7 +699,7 @@ object SoundCloudStreamResolver {
 
     private suspend fun refreshClientId(force: Boolean): String? = coroutineScope {
         val pages = listOf("https://soundcloud.com/discover", "https://soundcloud.com", "https://m.soundcloud.com")
-        val scriptPattern = Pattern.compile("src=\"(https://a-v2\\.sndcdn\\.com/assets/[^\"]+\\.js)\"")
+        val scriptPattern = Pattern.compile("src=[\"'](https://[^\"']+sndcdn\\.com/assets/[^\"']+\\.js)[\"']")
         val cidPatterns = listOf(
             Pattern.compile("client_id[\"']?\\s*[:=]\\s*[\"']([a-zA-Z0-9_-]{32})[\"']"),
             Pattern.compile("client_id=([a-zA-Z0-9_-]{32})")
@@ -829,7 +842,15 @@ object SoundCloudStreamResolver {
             result.add(primaryClean)
         }
 
-        return result.filter { it.isNotBlank() }.take(6)
+        val coreStrippedArtist = if (cleanArtist.isNotBlank() && primaryClean.contains(cleanArtist, ignoreCase = true)) {
+            primaryClean.replace(cleanArtist, "", ignoreCase = true).replace(Regex("^[-–—:\\s]+|[-–—:\\s]+$"), "").trim()
+        } else ""
+        if (coreStrippedArtist.length >= 3) {
+            result.add("$cleanArtist $coreStrippedArtist")
+            result.add(coreStrippedArtist)
+        }
+
+        return result.filter { it.isNotBlank() }.distinct().take(8)
     }
 
     private fun cleanSearchTerm(input: String): String {

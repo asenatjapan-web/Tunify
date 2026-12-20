@@ -88,10 +88,15 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.layout.ContentScale
+import coil.compose.AsyncImage
+import coil.request.ImageRequest
 import com.example.data.lyrics.LyricsService
 import com.example.model.LyricLine
 import com.example.model.LyricsCandidate
 import com.example.model.LyricsState
+import com.example.util.AmbientPalette
+import com.example.util.ColorExtractor
 import com.example.util.appStrings
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
@@ -141,6 +146,9 @@ fun SynchronizedLyricsView(
     onImportLyricsFromUrl: ((String) -> Unit)? = null,
     onClearLyrics: (() -> Unit)? = null,
     onOpenFullScreen: (() -> Unit)? = null,
+    palette: AmbientPalette? = null,
+    coverUri: String? = null,
+    useBlurredArtworkBackdrop: Boolean = false,
     modifier: Modifier = Modifier
 ) {
     val strings = appStrings()
@@ -247,21 +255,77 @@ fun SynchronizedLyricsView(
         lastObservedPositionMs = currentPositionMs
     }
 
+    val resolvedPalette = palette ?: remember(lyricsState.songId, lyricsState.songTitle) {
+        ColorExtractor.deterministicPalette(lyricsState.songTitle.ifBlank { "Tunify" })
+    }
+    val animPrimary by animateColorAsState(
+        targetValue = resolvedPalette.primaryGlow,
+        animationSpec = tween(durationMillis = 900),
+        label = "syncLyricsPrimary"
+    )
+    val animSecondary by animateColorAsState(
+        targetValue = resolvedPalette.secondaryGlow,
+        animationSpec = tween(durationMillis = 900),
+        label = "syncLyricsSecondary"
+    )
+    val animAccent by animateColorAsState(
+        targetValue = resolvedPalette.accentColor,
+        animationSpec = tween(durationMillis = 900),
+        label = "syncLyricsAccent"
+    )
+
     Box(
         modifier = modifier
             .fillMaxSize()
             .clip(RoundedCornerShape(24.dp))
-            .background(
-                Brush.verticalGradient(
-                    colors = listOf(
-                        MaterialTheme.colorScheme.surfaceContainerHighest.copy(alpha = 0.95f),
-                        MaterialTheme.colorScheme.surfaceContainer.copy(alpha = 0.95f)
-                    )
-                )
-            )
-            .padding(14.dp)
+            .background(Color(0xFF0A0A0E))
             .testTag("synchronized_lyrics_view")
     ) {
+        if (useBlurredArtworkBackdrop && !coverUri.isNullOrBlank()) {
+            AsyncImage(
+                model = ImageRequest.Builder(context)
+                    .data(coverUri)
+                    .size(64, 64)
+                    .crossfade(true)
+                    .build(),
+                contentDescription = null,
+                contentScale = ContentScale.Crop,
+                modifier = Modifier.fillMaxSize()
+            )
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to animPrimary.copy(alpha = 0.44f),
+                                0.50f to Color(0xFF0A0A0E).copy(alpha = 0.74f),
+                                1.0f to Color(0xFF0A0A0E).copy(alpha = 0.90f)
+                            )
+                        )
+                    )
+            )
+        } else {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(
+                        Brush.verticalGradient(
+                            colorStops = arrayOf(
+                                0.0f to animPrimary.copy(alpha = 0.78f),
+                                0.52f to animSecondary.copy(alpha = 0.58f),
+                                1.0f to Color(0xFF0E0E14)
+                            )
+                        )
+                    )
+            )
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(14.dp)
+        ) {
         when {
             lyricsState.isLoading -> {
                 Column(
@@ -507,22 +571,22 @@ fun SynchronizedLyricsView(
 
                                 val textColor by animateColorAsState(
                                     targetValue = when {
-                                        isActive -> MaterialTheme.colorScheme.primary
-                                        isPast -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.65f)
-                                        else -> MaterialTheme.colorScheme.onSurface.copy(alpha = 0.35f)
+                                        isActive -> Color.White
+                                        isPast -> Color.White.copy(alpha = 0.56f)
+                                        else -> Color.White.copy(alpha = 0.36f)
                                     },
-                                    animationSpec = tween(durationMillis = 280),
+                                    animationSpec = tween(durationMillis = 260),
                                     label = "lyricTextColor"
                                 )
 
                                 val backgroundColor by animateColorAsState(
-                                    targetValue = if (isActive) MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.28f) else Color.Transparent,
-                                    animationSpec = tween(durationMillis = 280),
+                                    targetValue = if (isActive) Color.White.copy(alpha = 0.14f) else Color.Transparent,
+                                    animationSpec = tween(durationMillis = 260),
                                     label = "lyricBgColor"
                                 )
 
                                 val lineScale by animateFloatAsState(
-                                    targetValue = if (isActive) 1.02f else 1.0f,
+                                    targetValue = if (isActive) 1.03f else 1.0f,
                                     animationSpec = tween(durationMillis = 250, easing = FastOutSlowInEasing),
                                     label = "lineScale"
                                 )
@@ -555,7 +619,7 @@ fun SynchronizedLyricsView(
                                             line.words.forEach { word ->
                                                 val isWordActive = currentPositionMs >= word.timeMs
                                                 val wordColor by animateColorAsState(
-                                                    targetValue = if (isWordActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.primary.copy(alpha = 0.5f),
+                                                    targetValue = if (isWordActive) Color.White else Color.White.copy(alpha = 0.52f),
                                                     animationSpec = tween(durationMillis = 200),
                                                     label = "wordColor"
                                                 )
@@ -579,7 +643,7 @@ fun SynchronizedLyricsView(
                                             text = line.text,
                                             color = textColor,
                                             fontSize = if (isActive) activeFontSize else inactiveFontSize,
-                                            fontWeight = if (isActive) FontWeight.Bold else FontWeight.Medium,
+                                            fontWeight = if (isActive) FontWeight.ExtraBold else FontWeight.Medium,
                                             lineHeight = if (isActive) activeLineHeight else inactiveLineHeight,
                                             textAlign = TextAlign.Start
                                         )
@@ -748,13 +812,14 @@ fun SynchronizedLyricsView(
                                     lineHeight = plainLineHeight,
                                     fontWeight = FontWeight.Medium
                                 ),
-                                color = MaterialTheme.colorScheme.onSurface.copy(alpha = 0.88f),
+                                color = Color.White.copy(alpha = 0.90f),
                                 modifier = Modifier.fillMaxWidth()
                             )
                         }
                     }
                 }
             }
+        }
         }
     }
 

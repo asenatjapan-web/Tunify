@@ -55,6 +55,8 @@ data class SpotifyPlaylistImportState(
     val targetPlaylistName: String = "",
     val playlistSubtitle: String = "",
     val coverUrl: String? = null,
+    val fetchedTrackCount: Int = 0,
+    val totalExpectedTracks: Int? = null,
     val tracks: List<SpotifyPlaylistTrackItem> = emptyList(),
     val runState: SpotifyBatchRunState = SpotifyBatchRunState.IDLE,
     val createdPlaylistId: Long? = null,

@@ -760,7 +760,7 @@ data class AppStrings(
             scanDeviceStorage = "فحص واسترجاع ملفات الصوت",
             scanDeviceStorageDesc = "إعادة فحص الهاتف واستعادة أي أغانٍ غير مسجلة في التطبيق",
             appVersion = "إصدار التطبيق",
-            appVersionValue = "الإصدار 2.4.0 (محدث)",
+            appVersionValue = "الإصدار 3.6.0 (محدث)",
             appDescription = "مشغل موسيقى متكامل يدعم التحميل التلقائي والاستماع بدون إنترنت.",
 
             storageTitle = "إدارة مساحة التخزين",
@@ -1166,7 +1166,7 @@ data class AppStrings(
             scanDeviceStorage = "Scan & Restore Audio Files",
             scanDeviceStorageDesc = "Rescan device storage to discover and restore missing audio files",
             appVersion = "App Version",
-            appVersionValue = "Version 2.4.0 (Up to date)",
+            appVersionValue = "Version 3.6.0 (Up to date)",
             appDescription = "Full-featured offline music player with automatic audio downloader.",
 
             storageTitle = "Storage Management",

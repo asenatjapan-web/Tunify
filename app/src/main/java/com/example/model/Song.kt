@@ -81,7 +81,8 @@ data class PlayerState(
     val streamPreparationStatus: String? = null,
     val fxMode: AudioFxMode = AudioFxMode.NORMAL,
     val reverbIntensity: Float = 0.30f,
-    val crossfadeSeconds: Int = 3
+    val crossfadeSeconds: Int = 3,
+    val bassClarityBoost: Boolean = false
 )
 
 data class StorageStats(

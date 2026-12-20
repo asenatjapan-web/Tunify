@@ -77,3 +77,30 @@ body{background:radial-gradient(ellipse at 50% -26%,rgba(139,92,246,.105),transp
 .track-row.selected{background:#23183D}
 .track-row.selected .track-copy b{color:#D9CCFF}
 @media(max-width:1220px){.phone-recent-grid{grid-template-columns:repeat(auto-fill,minmax(112px,1fr))}}
+
+/* Compact Arena preview / narrow laptop windows: keep the app inside the viewport instead of clipping it. */
+@media(max-width:920px){
+  body{min-width:0}.app-shell{min-width:0;grid-template-columns:68px minmax(0,1fr);height:100dvh;min-height:560px}
+  .sidebar{padding:16px 7px 10px;align-items:stretch}
+  .brand{justify-content:center;padding:0;margin:0 0 20px;height:40px}
+  .brand>div:last-child,.import-cta span,.import-cta kbd,.nav-section-label:not(.playlist-heading),.nav-item>span,.nav-item small,.empty-playlists,.library-summary>div:nth-child(2),.settings-link{display:none}
+  .brand-mark{width:38px;height:38px;flex:none}
+  .import-cta{width:46px;height:43px;padding:0;justify-content:center;align-self:center;font-size:0}
+  .main-nav{margin-top:19px;gap:8px}.nav-item{width:46px;height:44px;justify-content:center;padding:0;margin:auto}.nav-item svg{width:20px;height:20px}
+  .playlist-heading{justify-content:center;margin:18px 0 8px}.playlist-heading span{display:none}.playlist-heading button{width:38px;height:34px}
+  .playlist-nav{max-height:35vh}.playlist-nav .nav-item{width:46px}.playlist-nav .nav-item svg{flex:none}
+  .sidebar-bottom{display:flex;flex-direction:column;align-items:center;gap:9px}.library-summary{height:auto;padding:10px 0;border:0}.summary-icon{width:36px;height:36px}
+  .desktop-badge{width:42px;height:36px;overflow:hidden;font-size:0;padding:0;justify-content:center}.online-dot{flex:none}
+  .now-panel{display:none}.main-area{min-width:0;width:100%}
+  .topbar{height:61px;padding:0 12px;gap:9px}.history-buttons{gap:0}.history-buttons button{width:27px}
+  .search-box{width:auto;flex:1;max-width:none;height:36px;padding:0 9px}.search-box kbd,.top-actions .desktop-label,.profile-chip>span:not(.profile-avatar),.profile-chip>svg{display:none}
+  .top-actions{gap:3px}.top-actions .icon-button{width:30px}.profile-chip{height:30px;width:30px;padding:3px;border-radius:50%;justify-content:center}.profile-avatar{width:23px;height:23px}
+  .content-scroll{padding:18px 16px 25px}.greeting-block h1{font-size:18px}.greeting-block p{font-size:9px}.phone-home-header{padding-bottom:11px}.home-filter-pills{padding:12px 0 15px;gap:6px}.home-filter{height:31px;padding:0 10px;font-size:9px}
+  .phone-quick-grid{gap:6px}.phone-quick-card{height:52px}.phone-cover{width:52px;height:52px}.phone-quick-title{font-size:9px}
+  .phone-recent-grid{grid-template-columns:repeat(auto-fill,minmax(100px,1fr));gap:10px}
+  .player-bar{min-height:72px;padding:0 10px;grid-template-columns:minmax(110px,.85fr) minmax(180px,1.5fr) minmax(75px,.55fr);gap:7px}
+  .mini-cover{width:36px;height:36px}.now-playing{gap:6px}.now-meta b{font-size:9px}.now-meta span{font-size:8px}.player-tools{gap:2px}.volume-slider{width:38px}.queue-button{display:none}
+}
+@media(max-width:620px){
+  .app-shell{grid-template-columns:58px minmax(0,1fr)}.sidebar{padding-left:5px;padding-right:5px}.nav-item,.import-cta,.playlist-nav .nav-item{width:42px}.brand-mark{width:35px;height:35px}.content-scroll{padding:15px 11px 20px}.home-tunify-logo{width:36px;height:36px}.greeting-block{gap:8px}.greeting-avatar{width:36px;height:36px}.greeting-block h1{font-size:15px}.home-filter{padding:0 8px;gap:5px}.home-filter svg{width:13px;height:13px}.phone-quick-grid{grid-template-columns:1fr}.player-bar{grid-template-columns:minmax(90px,.9fr) minmax(140px,1.2fr);}.player-tools{display:none}.transport-buttons{gap:8px}.track-header,.track-row{grid-template-columns:25px minmax(130px,1fr) 64px 78px;gap:5px}.track-header>span:nth-child(4),.track-album{display:none}.track-actions .row-more:last-child{display:none}
+}

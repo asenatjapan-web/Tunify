@@ -24,6 +24,8 @@ npm run dist:win
 
 The NSIS installer is written to `release/`. It installs a desktop shortcut and registers Tunify as an app that can open the media extensions listed in `package.json`.
 
+The GitHub Actions workflow `.github/workflows/build-windows-desktop.yml` builds this installer on every push to the project branch and uploads the `Tunify-Windows-Setup` artifact (a ZIP containing the `.exe`).
+
 ## Desktop edition contents
 
 - Import multiple audio or video files, or scan a folder (including subfolders).

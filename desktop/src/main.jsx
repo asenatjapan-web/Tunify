@@ -258,7 +258,7 @@ function App() {
             <>
               <section className="phone-home-header">
                 <div className="greeting-block"><div className="greeting-avatar">{current?.title?.charAt(0)?.toUpperCase() || 'T'}</div><div><span className="greeting-label">{greeting}</span><h1>موسيقاك، على ذوقك</h1><p>اختار حاجة تكمل يومك</p></div></div>
-                <img className="home-tunify-logo" src="/tunify_original_logo.png" alt="Tunify" />
+                <img className="home-tunify-logo" src="/tunify_original_logo.png" alt="Tunify" width="42" height="42" />
               </section>
               <div className="home-filter-pills">
                 <button className="home-filter active" onClick={() => { setActiveTab('home'); setQuery(''); }}><Music2 size={15} /> الكل</button>

@@ -18,3 +18,9 @@ local.properties
 debug.keystore
 *-debug.log
 
+# Windows desktop client build artifacts
+**/node_modules/
+/desktop/dist/
+/desktop/release/
+/desktop/.vite/
+
